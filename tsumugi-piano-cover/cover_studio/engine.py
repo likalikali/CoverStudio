@@ -25,7 +25,7 @@ import sys
 import tempfile
 import threading
 import zipfile
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -230,6 +230,7 @@ class TsumugiSetup:
     ffmpeg_dir: Path | None = None
     compile: bool = False
     device: str = "auto"
+    profile: str = "stable"
 
     @classmethod
     def detect(cls, tsumugi_dir: Path | None, python: Path | None, ffmpeg_dir: Path | None) -> TsumugiSetup | None:
@@ -942,6 +943,7 @@ class Engine:
         if self.tsumugi.compile:
             command.append("--compile")
         command += ["--device", self.tsumugi.device]
+        command += ["--profile", self.tsumugi.profile]
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
         env.pop("VIRTUAL_ENV", None)
         progress(None, "starting")
@@ -967,6 +969,7 @@ class Engine:
 
         threading.Thread(target=watch, daemon=True).start()
         assert process.stdout is not None
+        error_tail = deque(maxlen=12)
         for line in process.stdout:  # tqdm の \r も行の区切りになる
             line = line.rstrip()
             if line.startswith("@@"):
@@ -977,6 +980,7 @@ class Engine:
                     except json.JSONDecodeError:
                         pass
             elif line:
+                error_tail.append(line)
                 log(line)
                 progress(None, line[-120:])
         code = process.wait()
@@ -984,8 +988,10 @@ class Engine:
         if should_stop():
             raise Cancelled()
         if code != 0 or not out.is_file():
-            raise RuntimeError(f"tsumugi が失敗しました (終了コード {code})。ログを確かめてください")
+            detail = "\n".join(error_tail)[-3000:]
+            raise RuntimeError(f"Tsumugi 转录失败（退出码 {code}）：\n{detail or '子进程没有输出错误详情'}")
         project.set_source(out, "tsumugi")
+        project.update(source={**project.data["source"], "transcription_profile": self.tsumugi.profile})
         self._source_beats(project, progress, log)
         out.unlink()
 

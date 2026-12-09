@@ -3,7 +3,9 @@
   設定         : GET /api/config、POST /api/engine/unload
   プロジェクト : GET/POST /api/projects、GET/PATCH/DELETE /api/projects/{pid}
   原曲         : POST …/transcribe、PUT …/source (手元の MIDI)、GET …/audio、…/source.mid、…/source/view
-  テイク       : POST …/takes (生成)、PATCH/DELETE …/takes/{tid}、GET …/takes/{tid}/cover.mid、…/view
+  テイク       : POST …/takes (生成)、PATCH/DELETE …/takes/{tid}、POST …/takes/{tid}/trim (選んだ秒まで切り捨て) と
+                 …/trim/undo (直前の切り捨てを元に戻す)、…/takes/{tid}/splice (原曲で頭を補う) と …/splice/undo、
+                 GET …/takes/{tid}/cover.mid、…/view
   好み         : GET/POST /api/styles (お気に入りから学習)、PATCH/DELETE /api/styles/{sid}
   ジョブ       : GET /api/jobs、DELETE /api/jobs/{id} (取り消し・停止)
 
@@ -29,13 +31,14 @@ from pydantic import BaseModel, Field
 from .engine import Engine
 from .jobs import Job, LiveTranscription, Runner
 from .project import Project, now, projects, safe_name
+from .soundfont import SoundFontService
 from .styles import StyleStore
 from .web import STATIC_DIR
 
 log = logging.getLogger(__name__)
 
 # API を変えたら上げる。画面 (web/src/api.ts の API_VERSION) と違えば、画面がサーバの起動し直しを促す
-API_VERSION = 4
+API_VERSION = 7
 AUDIO_EXTS = (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac")
 MIDI_EXTS = (".mid", ".midi")
 # 画面の設定の既定値 (CoverParams の既定値のうち、Cover Studio だけで変えるもの)。拍のトークンのモデル (b4 / 5a) を
@@ -88,6 +91,35 @@ class TakePatch(BaseModel):
     memo: str | None = None
 
 
+class TrimIn(BaseModel):
+    """テイクをどこで切り捨てるか (秒。ピアノロール・再生と同じ時計)"""
+
+    seconds: float = Field(gt=0)
+
+
+class SpliceIn(BaseModel):
+    """原曲で頭をどこまで補うか (秒。この位置より前を原曲の音で埋める)"""
+
+    seconds: float = Field(gt=0)
+
+
+class SoundFontSelectIn(BaseModel):
+    mode: str
+    path: str | None = None
+    bank: int | None = None
+    preset: int | None = None
+    gain: float | None = Field(default=None, ge=0.1, le=2.0)
+    reverb: bool | None = None
+
+
+class SoundFontFolderIn(BaseModel):
+    path: str
+
+
+class SoundFontBrowseIn(BaseModel):
+    kind: str = "file"
+
+
 def create_app(root: str | Path, engine: Engine) -> FastAPI:
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -95,6 +127,7 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
         p.recover()
     styles = StyleStore(root)
     styles.recover()
+    soundfonts = SoundFontService(root)
 
     def open_project(pid: str) -> Project:
         d = root / pid
@@ -197,10 +230,12 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
     async def lifespan(app: FastAPI):
         yield
         runner.close()
+        soundfonts.close()
 
     app = FastAPI(title="Cover Studio", lifespan=lifespan)
     app.state.runner = runner
     app.state.engine = engine
+    app.state.soundfonts = soundfonts
 
     def detail(p: Project) -> dict:
         data = p.data
@@ -286,6 +321,34 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             raise HTTPException(409, "実行中のジョブがあります")
         engine.unload()
         return engine.describe()
+
+    # ------------------------------------------------------------ SoundFont (音色库)
+    @app.get("/api/soundfonts")
+    def get_soundfonts():
+        return soundfonts.describe()
+
+    @app.post("/api/soundfonts/select")
+    def select_soundfont(body: SoundFontSelectIn):
+        return soundfonts.select(
+            mode=body.mode,
+            path=body.path,
+            bank=body.bank,
+            preset=body.preset,
+            gain=body.gain,
+            reverb=body.reverb,
+        )
+
+    @app.post("/api/soundfonts/folders")
+    def add_soundfont_folder(body: SoundFontFolderIn):
+        return soundfonts.add_folder(body.path)
+
+    @app.delete("/api/soundfonts/folders")
+    def remove_soundfont_folder(path: str):
+        return soundfonts.remove_folder(path)
+
+    @app.post("/api/soundfonts/browse")
+    def browse_soundfont(body: SoundFontBrowseIn):
+        return {"path": soundfonts.browse_local(body.kind)}
 
     # ------------------------------------------------------------ プロジェクト
     @app.get("/api/projects")
@@ -392,6 +455,14 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             raise HTTPException(404, "原曲の MIDI はまだありません")
         return source_view(p.source_path)
 
+    @app.get("/api/projects/{pid}/source/render.wav")
+    def render_source_wav(pid: str):
+        p = open_project(pid)
+        if not p.has_source:
+            raise HTTPException(404, "原曲の MIDI はまだありません")
+        wav_path = soundfonts.render_midi_to_wav(p.source_path, is_source=True)
+        return FileResponse(wav_path, media_type="audio/wav", headers={"Cache-Control": "no-cache"})
+
     # ------------------------------------------------------------ テイク
     @app.post("/api/projects/{pid}/takes")
     def generate(pid: str, body: GenerateIn):
@@ -456,6 +527,113 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             ):
                 raise HTTPException(409, "生成中・待ち、または好みの学習中のテイクは先に処理を止めてください")
             p.delete_take(tid)
+
+    # ------------------------------------------------------------ 切り捨て・頭の補完 (後処理)
+    def take_edit_allowed(p: Project, pid: str, tid: str) -> dict:
+        """後処理 (切り捨て・頭の補完) してよい状態か。問題なければテイクを返す"""
+        take = find_take(p, tid)
+        if take["state"] != "done":
+            raise HTTPException(400, "生成が終わったテイクだけ処理できます")
+        if any(tid in j.takes for j in runner.active_for(pid)) or any(j.kind == "style" for j in runner.active_for("")):
+            raise HTTPException(409, "生成中・待ち、または好みの学習中のテイクは先に処理を止めてください")
+        return take
+
+    @app.post("/api/projects/{pid}/takes/{tid}/trim")
+    def trim_take(pid: str, tid: str, body: TrimIn):
+        """テイクの MIDI を選んだ秒で切り捨てる (終わりの外れた音を捨てる後処理。元に戻せる)"""
+        from .midi_trim import trim_take_midi
+
+        with runner.project_lock(pid):
+            p = open_project(pid)
+            take = take_edit_allowed(p, pid, tid)
+            path = p.take_midi(tid)
+            if not path.is_file():
+                raise HTTPException(404, "まだ生成していません")
+            validate_take_midi(p, take, path)
+            try:
+                result = trim_take_midi(path, body.seconds)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            # 楽譜は切り捨て前の音に合わせて作ってあるので、作り直し前提で消す
+            score_path = p.take_dir(tid) / "score.musicxml"
+            score_path.unlink(missing_ok=True)
+            p.update_take(
+                tid,
+                duration=result["duration"],
+                notes=result["notes"],
+                trim={"cut": result["cut"], "removed": result["removed"], "created": now()},
+                score=None,
+            )
+            return detail(p)
+
+    @app.post("/api/projects/{pid}/takes/{tid}/trim/undo")
+    def undo_trim(pid: str, tid: str):
+        """直前の切り捨てを元に戻す (バックアップは 1 段階だけ持っている)"""
+        from .midi_trim import undo_take_trim
+
+        with runner.project_lock(pid):
+            p = open_project(pid)
+            take_edit_allowed(p, pid, tid)
+            path = p.take_midi(tid)
+            if not path.is_file():
+                raise HTTPException(404, "まだ生成していません")
+            try:
+                result = undo_take_trim(path)
+            except FileNotFoundError as e:
+                raise HTTPException(404, str(e)) from e
+            score_path = p.take_dir(tid) / "score.musicxml"
+            score_path.unlink(missing_ok=True)
+            p.update_take(tid, duration=result["duration"], notes=result["notes"], trim=None, score=None)
+            return detail(p)
+
+    @app.post("/api/projects/{pid}/takes/{tid}/splice")
+    def splice_take(pid: str, tid: str, body: SpliceIn):
+        """選んだ秒より前を原曲 MIDI の音で埋める (モデルが前奏を飛ばしたときの後処理。元に戻せる)"""
+        from .midi_splice import splice_head_from_source
+
+        with runner.project_lock(pid):
+            p = open_project(pid)
+            take = take_edit_allowed(p, pid, tid)
+            if not p.has_source:
+                raise HTTPException(400, "原曲の MIDI がないので頭を補えません")
+            path = p.take_midi(tid)
+            if not path.is_file():
+                raise HTTPException(404, "まだ生成していません")
+            validate_take_midi(p, take, path)
+            try:
+                result = splice_head_from_source(path, p.source_path, body.seconds)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            score_path = p.take_dir(tid) / "score.musicxml"
+            score_path.unlink(missing_ok=True)
+            p.update_take(
+                tid,
+                duration=result["duration"],
+                notes=result["notes"],
+                splice={"cut": result["cut"], "added": result["added"], "removed": result["removed"], "created": now()},
+                score=None,
+            )
+            return detail(p)
+
+    @app.post("/api/projects/{pid}/takes/{tid}/splice/undo")
+    def undo_splice(pid: str, tid: str):
+        """直前の頭の補完を元に戻す (バックアップは 1 段階だけ持っている)"""
+        from .midi_splice import undo_splice as undo_head_splice
+
+        with runner.project_lock(pid):
+            p = open_project(pid)
+            take_edit_allowed(p, pid, tid)
+            path = p.take_midi(tid)
+            if not path.is_file():
+                raise HTTPException(404, "まだ生成していません")
+            try:
+                result = undo_head_splice(path)
+            except FileNotFoundError as e:
+                raise HTTPException(404, str(e)) from e
+            score_path = p.take_dir(tid) / "score.musicxml"
+            score_path.unlink(missing_ok=True)
+            p.update_take(tid, duration=result["duration"], notes=result["notes"], splice=None, score=None)
+            return detail(p)
 
     def expected_take_midi_end(p: Project, take: dict) -> float | None:
         expected = float(take.get("duration") or 0.0)
@@ -555,6 +733,21 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             raise HTTPException(404, "まだ生成していません")
         validate_take_midi(p, take, path)
         return cover_view(path)
+
+    @app.get("/api/projects/{pid}/takes/{tid}/render.wav")
+    def render_take_wav(pid: str, tid: str, download: bool = False):
+        p = open_project(pid)
+        take = find_take(p, tid)
+        path = p.take_midi(tid)
+        if not path.is_file():
+            raise HTTPException(404, "まだ生成していません")
+        validate_take_midi(p, take, path)
+        wav_path = soundfonts.render_midi_to_wav(path, is_source=False)
+        headers = {"Cache-Control": "no-cache"}
+        if download:
+            name = f"{safe_name(p.data['title'])}_{take['name'] or tid}.wav"
+            headers["Content-Disposition"] = _attachment(name)
+        return FileResponse(wav_path, media_type="audio/wav", headers=headers)
 
     # ------------------------------------------------------------ 好み
     def style_view(style: dict) -> dict:

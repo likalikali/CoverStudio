@@ -8,6 +8,7 @@ const LOOKAHEAD = 0.3; // 何秒先までの音を予約するか
 const TICK_MS = 25;
 const PIANO_LOAD_TIMEOUT_MS = 8_000;
 const PIANO_CACHE_NAME = "cover-studio-piano-v2";
+const COVER_AUDIO_CACHE_LIMIT = 12;
 
 export type PianoState = "loading" | "ready" | "fallback";
 
@@ -24,6 +25,16 @@ export class Player {
   originalLoading = false;
   private originalSource: AudioBufferSourceNode | null = null;
 
+  /** ローカル SoundFont でサーバ側レンダリングしたカバー音源 (null のときは内蔵 Web ピアノで鳴らす) */
+  coverAudio: AudioBuffer | null = null;
+  coverAudioUrl: string | null = null;
+  coverAudioLabel: string | null = null;
+  coverAudioLoading = false;
+  coverAudioError: string | null = null;
+  private coverSource: AudioBufferSourceNode | null = null;
+  private coverCache = new Map<string, AudioBuffer>();
+  private coverAbort: AbortController | null = null;
+
   notes: CoverNote[] = [];
   private notesEnd = 0;
   private nextIndex = 0;
@@ -36,6 +47,8 @@ export class Player {
   private anchorPos = 0;
   private pausedPos = 0;
   private timer: number | null = null;
+  /** seek・play で位置が動いた回数。停止中でもピアノロールが「見えている範囲の外へ飛んだ」ことを検出する */
+  seekEpoch = 0;
 
   loop: [number, number] | null = null;
   loopOn = false;
@@ -135,11 +148,96 @@ export class Player {
     if (wasPlaying && this.originalUrl === url) this.play(pos);
   }
 
+  async setCoverAudio(url: string | null, label: string | null = null) {
+    const labelChanged = label !== this.coverAudioLabel;
+    this.coverAudioLabel = label;
+    if (url === this.coverAudioUrl) {
+      if (labelChanged) this.emit();
+      return;
+    }
+    this.coverAbort?.abort();
+    this.coverAbort = null;
+    this.coverAudioUrl = url;
+    this.coverAudioError = null;
+
+    if (!url) {
+      this.coverAudio = null;
+      this.coverAudioLoading = false;
+      if (this.playing) {
+        const pos = this.position();
+        this.stopSound();
+        this.start(pos);
+      }
+      this.emit();
+      return;
+    }
+
+    const cached = this.coverCache.get(url);
+    if (cached) {
+      // LRU の末尾へ移動
+      this.coverCache.delete(url);
+      this.coverCache.set(url, cached);
+      this.coverAudio = cached;
+      this.coverAudioLoading = false;
+      if (this.playing) {
+        this.stopCoverSound();
+        this.startCoverBufferSynced();
+      }
+      this.emit();
+      return;
+    }
+
+    this.coverAudio = null;
+    this.coverAudioLoading = true;
+    if (this.playing) this.stopCoverSound();
+    this.emit();
+
+    const controller = new AbortController();
+    this.coverAbort = controller;
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) {
+        let message = `${res.status} ${res.statusText}`;
+        try {
+          const body = await res.json();
+          if (typeof body.detail === "string") message = body.detail;
+        } catch {
+          // ignore non-JSON body
+        }
+        throw new Error(message);
+      }
+      const buffer = await this.ctx.decodeAudioData(await res.arrayBuffer());
+      if (this.coverAudioUrl !== url) return;
+      this.coverCache.set(url, buffer);
+      while (this.coverCache.size > COVER_AUDIO_CACHE_LIMIT) {
+        const oldest = this.coverCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.coverCache.delete(oldest);
+      }
+      this.coverAudio = buffer;
+      this.coverAudioLoading = false;
+      this.coverAudioError = null;
+      if (this.playing) {
+        this.stopCoverSound();
+        this.startCoverBufferSynced();
+      }
+      this.emit();
+    } catch (e) {
+      if (controller.signal.aborted || this.coverAudioUrl !== url) return;
+      console.warn("SoundFont 音声の取得に失敗しました", e);
+      this.coverAudioLoading = false;
+      this.coverAudioError = e instanceof Error ? e.message : String(e);
+      this.emit();
+    } finally {
+      if (this.coverAbort === controller) this.coverAbort = null;
+    }
+  }
+
   setNotes(notes: CoverNote[]) {
     if (notes === this.notes) return;
     const sorted = [...notes].sort((a, b) => a[0] - b[0]);
     this.notesEnd = sorted.reduce((m, n) => Math.max(m, n[4]), 0);
-    if (this.playing) {
+    if (this.playing && !this.coverAudioUrl) {
       const pos = this.position();
       this.stopSound();
       this.notes = sorted;
@@ -157,7 +255,7 @@ export class Player {
   }
 
   get duration(): number {
-    return Math.max(this.original?.duration ?? 0, this.notesEnd, this.extraDuration);
+    return Math.max(this.original?.duration ?? 0, this.coverAudio?.duration ?? 0, this.notesEnd, this.extraDuration);
   }
 
   position(): number {
@@ -171,6 +269,7 @@ export class Player {
     void this.ctx.resume();
     let pos = from ?? this.pausedPos;
     if (pos >= this.duration - 0.05) pos = this.loopOn && this.loop ? this.loop[0] : 0;
+    this.seekEpoch++;
     this.start(pos);
     this.emit();
   }
@@ -190,6 +289,7 @@ export class Player {
 
   seek(pos: number) {
     pos = Math.max(0, Math.min(pos, this.duration));
+    this.seekEpoch++;
     if (this.playing) {
       this.stopSound();
       this.start(pos);
@@ -220,6 +320,19 @@ export class Player {
   }
 
   // ------------------------------------------------------------ 予約
+  private startCoverBufferSynced() {
+    if (!this.coverAudio) return;
+    const now = this.ctx.currentTime;
+    const startWhen = Math.max(now, this.anchorCtx);
+    const offset = Math.max(0, this.anchorPos + (startWhen - this.anchorCtx));
+    if (offset >= this.coverAudio.duration) return;
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.coverAudio;
+    source.connect(this.coverGain);
+    source.start(startWhen, offset);
+    this.coverSource = source;
+  }
+
   private start(pos: number) {
     this.playing = true;
     this.anchorCtx = this.ctx.currentTime + 0.05;
@@ -231,9 +344,33 @@ export class Player {
       source.start(this.anchorCtx, pos);
       this.originalSource = source;
     }
+    if (this.coverAudioUrl) {
+      this.startCoverBufferSynced();
+    }
     this.nextIndex = lowerBound(this.notes, pos);
     this.timer = window.setInterval(this.tick, TICK_MS);
     this.tick();
+  }
+
+  private stopCoverSound() {
+    if (this.coverSource) {
+      try {
+        this.coverSource.stop();
+      } catch {
+        // まだ始まっていない
+      }
+      this.coverSource.disconnect();
+      this.coverSource = null;
+    }
+    this.piano?.stop();
+    for (const osc of this.fallbackVoices) {
+      try {
+        osc.stop();
+      } catch {
+        // すでに止まっている
+      }
+    }
+    this.fallbackVoices.clear();
   }
 
   private stopSound() {
@@ -248,15 +385,7 @@ export class Player {
       this.originalSource.disconnect();
       this.originalSource = null;
     }
-    this.piano?.stop();
-    for (const osc of this.fallbackVoices) {
-      try {
-        osc.stop();
-      } catch {
-        // すでに止まっている
-      }
-    }
-    this.fallbackVoices.clear();
+    this.stopCoverSound();
   }
 
   private tick = () => {
@@ -273,6 +402,7 @@ export class Player {
       this.emit();
       return;
     }
+    if (this.coverAudioUrl) return;
     const horizon = pos + LOOKAHEAD;
     const loopEnd = this.loopOn && this.loop ? this.loop[1] : Infinity;
     const now = this.ctx.currentTime;

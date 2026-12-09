@@ -127,6 +127,35 @@ def default_window_batch_size() -> int:
     return value if value in (1, 2, 3, 4) else 1
 
 
+def transcription_options(run, profile: str) -> dict:
+    """Pin new upstream defaults; old Tsumugi remains usable in stable mode."""
+    if profile not in ("stable", "vocals"):
+        raise ValueError(f"Unknown transcription profile: {profile}")
+    parameters = inspect.signature(run).parameters
+    if profile == "vocals" and "vocal_melody_source" not in parameters:
+        raise RuntimeError("增强转录需要新版 Tsumugi；请先运行 install-enhanced。")
+    options = {
+        "vocal_melody_source": "sheetsage2" if profile == "vocals" else "tsumugi",
+        "refine_with_render_compare": False,
+        "defragment_with_render_compare": False,
+        "quantize_with_render_compare": False,
+        "velocity_with_render_compare": False,
+    }
+    if profile == "vocals":
+        options["low_vram_mode"] = True
+    return {key: value for key, value in options.items() if key in parameters}
+
+
+def validate_profile_result(result: dict, profile: str) -> None:
+    # Upstream catches fusion errors and silently falls back. An explicitly
+    # requested enhanced run must not be presented as a successful enhancement.
+    if profile == "vocals" and result.get("vocal_melody_source") != "sheetsage2":
+        raise RuntimeError(
+            "增强人声融合未完成（可能缺少依赖、显存不足或没有人声 stem）。"
+            "未替换原有 MIDI；请检查日志或使用稳定模式。"
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tsumugi-dir", required=True, help="tsumugi のリポジトリ (チェックポイントもここに置かれる)")
@@ -135,6 +164,7 @@ def main() -> None:
     parser.add_argument("--work", default=None, help="作業フォルダ (終わったら消す)。省略で --out の隣")
     parser.add_argument("--ffmpeg-dir", default=None, help="FFmpeg の共有ライブラリ版の bin (Windows の torchcodec 用)")
     parser.add_argument("--device", default="auto", help="auto / cuda / cpu")
+    parser.add_argument("--profile", choices=("stable", "vocals"), default="stable")
     parser.add_argument("--compile", action="store_true", help="torch.compile を使う (初回の準備に時間がかかる)")
     parser.add_argument("--window-batch-size", type=int, default=default_window_batch_size())
     parser.add_argument(
@@ -158,6 +188,9 @@ def main() -> None:
     import torch
     from instrument_agnostic_amt.cli import infer_stem
 
+    options = transcription_options(infer_stem.run_stem_separated_transcription, args.profile)
+    print(f"Transcription profile: {args.profile}; options={options}", flush=True)
+
     if args.gpu_memory_limit > 0 and torch.cuda.is_available():
         # Windows のドライバは VRAM が足りないとメインメモリにあふれさせ、エラーにならずに極端に遅くなるので上限を設ける
         free, total = torch.cuda.mem_get_info()
@@ -180,7 +213,9 @@ def main() -> None:
             compile_model=args.compile,
             compile_velocity=args.compile,
             device=args.device,
+            **options,
         )
+        validate_profile_result(result, args.profile)
         merged = Path(result["merged_midi_path"])
         # This app requires the final velocity/beat/chord stages. Do not install
         # an earlier partial merge as a successful Source MIDI.

@@ -1,21 +1,30 @@
 // 画面の下に固定する再生バー。シークバーには原曲の波形とカバーの音の多さを重ねて描く
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { SoundFontState } from "../api";
 import { useT } from "../i18n";
 import { formatTime } from "../params";
 import type { Player } from "../player";
 import { Icon } from "./Icon";
+import { SoundFontDialog } from "./SoundFontDialog";
 
-type Props = { player: Player; title: string; subtitle: string };
+type Props = {
+  player: Player;
+  title: string;
+  subtitle: string;
+  soundfont?: SoundFontState | null;
+  onSoundFontChange?: (next: SoundFontState) => void;
+};
 
 export function usePlayerState(player: Player) {
   useSyncExternalStore(player.subscribe, player.getVersion);
   return player;
 }
 
-export function PlayerBar({ player, title, subtitle }: Props) {
+export function PlayerBar({ player, title, subtitle, soundfont, onSoundFontChange }: Props) {
   usePlayerState(player);
   const t = useT();
   const timeRef = useRef<HTMLSpanElement>(null);
+  const [sfOpen, setSfOpen] = useState(false);
 
   useEffect(() => {
     let raf = 0;
@@ -27,63 +36,93 @@ export function PlayerBar({ player, title, subtitle }: Props) {
     return () => cancelAnimationFrame(raf);
   }, [player]);
 
-  const pianoNote =
-    player.pianoState === "loading"
+  const pianoNote = player.coverAudioUrl
+    ? player.coverAudioLoading
+      ? t.soundfontRendering(player.coverAudioLabel ?? t.soundfont)
+      : player.coverAudioError
+        ? t.soundfontRenderError(player.coverAudioError)
+        : null
+    : player.pianoState === "loading"
       ? t.pianoLoading(Math.round(player.pianoProgress * 100))
       : player.pianoState === "fallback"
         ? t.pianoFallback
         : null;
 
+  const isCustomSf = soundfont?.mode === "soundfont" && !!soundfont.name;
+  const sfLabel = isCustomSf ? soundfont!.name!.replace(/\.(sf2|sf3)$/i, "") : t.soundfontBuiltin;
+  const sfTooltip = isCustomSf
+    ? `${soundfont!.path}${soundfont!.preset_name ? ` · ${soundfont!.preset_name}` : ""}`
+    : t.soundfontHelp;
+
   return (
-    <footer className="player">
-      <div className="player-info">
-        <div className="player-title">{title}</div>
-        <div className="player-sub">{pianoNote ?? subtitle}</div>
-      </div>
-      <div className="player-main">
-        <div className="player-controls">
-          <button className="icon-btn" onClick={() => player.seek(player.position() - 5)} title={t.back5}>
-            <Icon name="back" />
-          </button>
-          <button className="play-btn" onClick={() => player.toggle()} title={t.playPause}>
-            <Icon name={player.playing ? "pause" : "play"} />
-          </button>
-          <button className="icon-btn" onClick={() => player.seek(player.position() + 5)} title={t.forward5}>
-            <Icon name="forward" />
-          </button>
-          <button
-            className={`icon-btn ${player.loopOn ? "on" : ""}`}
-            onClick={() => player.toggleLoop()}
-            disabled={!player.loop}
-            title={t.loopHelp}
-          >
-            <Icon name="loop" />
-          </button>
+    <>
+      <footer className="player">
+        <div className="player-info">
+          <div className="player-title">{title}</div>
+          <div className={`player-sub ${player.coverAudioError ? "error" : ""}`}>{pianoNote ?? subtitle}</div>
         </div>
-        <div className="player-seek">
-          <span className="mono" ref={timeRef}>
-            0:00
-          </span>
-          <Overview player={player} />
-          <span className="mono">{formatTime(player.duration)}</span>
+        <div className="player-main">
+          <div className="player-controls">
+            <button className="icon-btn" onClick={() => player.seek(player.position() - 5)} title={t.back5}>
+              <Icon name="back" />
+            </button>
+            <button className="play-btn" onClick={() => player.toggle()} title={t.playPause}>
+              <Icon name={player.playing ? "pause" : "play"} />
+            </button>
+            <button className="icon-btn" onClick={() => player.seek(player.position() + 5)} title={t.forward5}>
+              <Icon name="forward" />
+            </button>
+            <button
+              className={`icon-btn ${player.loopOn ? "on" : ""}`}
+              onClick={() => player.toggleLoop()}
+              disabled={!player.loop}
+              title={t.loopHelp}
+            >
+              <Icon name="loop" />
+            </button>
+          </div>
+          <div className="player-seek">
+            <span className="mono" ref={timeRef}>
+              0:00
+            </span>
+            <Overview player={player} />
+            <span className="mono">{formatTime(player.duration)}</span>
+          </div>
         </div>
-      </div>
-      <div className="player-mix">
-        <span className={player.original ? "" : "muted"}>{t.original}</span>
-        <input
-          type="range"
-          min={0}
-          max={1}
-          step={0.01}
-          value={player.mix}
-          onChange={(e) => player.setMix(Number(e.target.value))}
-          onDoubleClick={() => player.setMix(0.5)}
-          aria-label={t.mixLabel}
-          title={t.mixHelp}
-        />
-        <span>{t.cover}</span>
-      </div>
-    </footer>
+        <div className="player-right">
+          {soundfont && onSoundFontChange && (
+            <button
+              type="button"
+              className={`sf-btn ${isCustomSf ? "on" : ""}`}
+              onClick={() => setSfOpen(true)}
+              title={sfTooltip}
+              aria-label={t.soundfontHelp}
+            >
+              {player.coverAudioLoading ? <span className="spinner small" /> : <Icon name="soundfont" size={14} />}
+              <span className="sf-btn-name">{sfLabel}</span>
+            </button>
+          )}
+          <div className="player-mix">
+            <span className={player.original ? "" : "muted"}>{t.original}</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={player.mix}
+              onChange={(e) => player.setMix(Number(e.target.value))}
+              onDoubleClick={() => player.setMix(0.5)}
+              aria-label={t.mixLabel}
+              title={t.mixHelp}
+            />
+            <span>{t.cover}</span>
+          </div>
+        </div>
+      </footer>
+      {sfOpen && soundfont && onSoundFontChange && (
+        <SoundFontDialog state={soundfont} onChange={onSoundFontChange} onClose={() => setSfOpen(false)} />
+      )}
+    </>
   );
 }
 
