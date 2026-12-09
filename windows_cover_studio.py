@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Windows 10 / RTX 3060 Laptop 6GB: local Cover Studio installer and launcher.
+"""Windows 10/11 (CUDA 12.6 / >=6GB VRAM): unified CoverStudio installer and launcher.
 
 Usage:
-  py -3.12 windows_cover_studio.py install
-  py -3.12 windows_cover_studio.py check
-  py -3.12 windows_cover_studio.py start --mode gpu
-  py -3.12 windows_cover_studio.py start --mode transcribe-cpu
+  start.bat                                         (auto best profile on GPU)
+  start.bat install                                 (install environment + FFmpeg Shared)
+  start.bat install-enhanced                        (install isolated enhanced transcription runtime)
+  start.bat check                                   (diagnose GPU / CUDA / FFmpeg / SoundFont)
+  start.bat --profile stable|vocals|vocals+defrag   (override transcription profile)
+  start.bat --mode gpu|transcribe-cpu --batch 1..4  (override device or window batch size)
 
 This is a thin installer/launcher. Model inference is performed by the upstream
 anime-song/tsumugi-piano-cover and anime-song/tsumugi projects, not by this file.
@@ -14,13 +16,17 @@ anime-song/tsumugi-piano-cover and anime-song/tsumugi projects, not by this file
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
 import socket
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import time
+import urllib.request
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -29,9 +35,16 @@ COVER = BASE / "tsumugi-piano-cover"
 TSUMUGI = COVER / ".tsumugi" / "tsumugi"
 COVER_PY = COVER / ".venv" / "Scripts" / "python.exe"
 TSUMUGI_PY = TSUMUGI / ".venv" / "Scripts" / "python.exe"
+FFMPEG_LOCAL_BIN = COVER / ".tsumugi" / "ffmpeg-shared" / "bin"
 DATA = BASE / "data" / "projects"
 LOGS = BASE / "logs"
 PORT = 8100
+
+FFMPEG_SHARED_URL = (
+    "https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/"
+    "ffmpeg-7.1.1-full_build-shared.zip"
+)
+FFMPEG_SHARED_SHA256 = "9f28727e8b472a04c1d2e520aaa425dca82721b995139b35710091130ea6e699"
 
 
 def say(message: str) -> None:
@@ -214,6 +227,57 @@ def ffmpeg_shared_bin() -> Path | None:
     return None
 
 
+def ensure_ffmpeg_shared() -> Path | None:
+    """Ensure a complete FFmpeg Shared DLL set exists, downloading verified 7.1.1 if absent."""
+    existing = ffmpeg_shared_bin()
+    if existing is not None:
+        return existing
+    say("未检测到本地 FFmpeg Shared DLL，正在下载官方验证版 FFmpeg 7.1.1 Shared……")
+    FFMPEG_LOCAL_BIN.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ffmpeg_dl_", dir=str(FFMPEG_LOCAL_BIN.parent)) as tmp_dir:
+        tmp = Path(tmp_dir)
+        archive = tmp / "ffmpeg-7.1.1-full_build-shared.zip"
+        req = urllib.request.Request(
+            FFMPEG_SHARED_URL,
+            headers={"User-Agent": "CoverStudio-Windows-Installer/1.0"},
+        )
+        h = hashlib.sha256()
+        with urllib.request.urlopen(req, timeout=120) as resp, archive.open("wb") as out:
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                h.update(chunk)
+        actual = h.hexdigest().lower()
+        if actual != FFMPEG_SHARED_SHA256:
+            raise RuntimeError(
+                f"FFmpeg 压缩包 SHA256 校验失败：期望 {FFMPEG_SHARED_SHA256}，实际 {actual}"
+            )
+        stage = tmp / "bin"
+        stage.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive, "r") as zf:
+            for member in zf.infolist():
+                parts = member.filename.replace("\\", "/").split("/")
+                if (
+                    member.is_dir()
+                    or len(parts) != 3
+                    or parts[0] != "ffmpeg-7.1.1-full_build-shared"
+                    or parts[1] != "bin"
+                ):
+                    continue
+                if not parts[-1].lower().endswith((".dll", ".exe")):
+                    continue
+                with zf.open(member) as src, (stage / parts[-1]).open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        if not is_shared_ffmpeg(stage):
+            raise RuntimeError("解压后的 FFmpeg Shared 缺少必要 DLL。")
+        if FFMPEG_LOCAL_BIN.exists():
+            shutil.rmtree(FFMPEG_LOCAL_BIN, ignore_errors=True)
+        shutil.move(str(stage), str(FFMPEG_LOCAL_BIN))
+    return FFMPEG_LOCAL_BIN.resolve() if is_shared_ffmpeg(FFMPEG_LOCAL_BIN) else None
+
+
 def check_pytorch(py: Path, label: str) -> bool:
     """Verify CUDA using ASCII markers, independent of Windows code pages.
 
@@ -290,20 +354,21 @@ def install() -> None:
     call([str(uv), "sync", "--extra", "stem", "--python", sys.executable], cwd=TSUMUGI)
     if not TSUMUGI_PY.is_file():
         raise RuntimeError(f"tsumugi 没有生成预期的 Windows Python：{TSUMUGI_PY}")
-    say("\n[5/5] 降低转录 batch-size 并检查环境")
-    patch_worker_batch_size()
-    patch_worker_ffmpeg_handle()
+    say("\n[5/5] 配置 FFmpeg Shared 并执行环境自检")
+    try:
+        ffmpeg = ensure_ffmpeg_shared()
+    except Exception as exc:
+        say(f"⚠ 自动下载 FFmpeg Shared 失败（{exc}）；可手动将其 bin 目录配置到环境变量 FFMPEG_SHARED_BIN。")
+        ffmpeg = ffmpeg_shared_bin()
     cuda_cover = check_pytorch(COVER_PY, "Cover Studio")
     cuda_tsumugi = check_pytorch(TSUMUGI_PY, "tsumugi")
     if not cuda_cover or not cuda_tsumugi:
         say("⚠ 有环境未通过 cu126 CUDA 自测，请查看上面的错误，别直接开始长时间转录。")
-    ffmpeg = ffmpeg_shared_bin()
     if ffmpeg:
         say(f"✓ 找到 FFmpeg Shared DLL：{ffmpeg}")
     else:
-        say("⚠ 未找到 FFmpeg Shared DLL：MIDI 生成可以测试，但音频转录可能失败。")
-        say("  可运行 05_install_ffmpeg_shared.bat；或手动将 Shared 版 bin 目录配置为 FFMPEG_SHARED_BIN。")
-    say("\n✓ 安装命令执行完成。运行 02_start_gpu.bat 启动网页。")
+        say("⚠ 未找到 FFmpeg Shared DLL：MIDI 模式可正常使用，但音频转录与 MP3 导出需要 FFmpeg Shared。")
+    say("\n✓ 安装完成。直接运行 start.bat 即可启动网页（可选运行 start.bat install-enhanced 启用增强转录）。")
 
 
 def is_port_open(port: int) -> bool:
@@ -312,57 +377,97 @@ def is_port_open(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-def start(mode: str, profile: str = "stable") -> None:
-    check_system()
-    runtime_dir, runtime_python = TSUMUGI, TSUMUGI_PY
-    extra_env: dict[str, str] = {}
-    if profile in ("vocals", "vocals+defrag"):
-        from enhanced_transcription import (
-            find_fluidsynth_executable,
-            find_gm_soundfont,
-            runtime_paths,
-            seed_checkpoints,
-        )
-        runtime_dir, runtime_python = runtime_paths()
-        if not (runtime_dir / ".coverstudio-ready").is_file() or not runtime_python.is_file():
-            raise RuntimeError("请先运行 09_install_enhanced.bat 安装独立增强转录环境。")
+def resolve_profile(requested: str = "auto") -> tuple[str, Path, Path, dict[str, str]]:
+    """Resolve transcription profile -> (effective_profile, runtime_dir, runtime_python, extra_env)."""
+    from enhanced_transcription import (
+        find_fluidsynth_executable,
+        find_gm_soundfont,
+        runtime_paths,
+        seed_checkpoints,
+    )
+
+    if requested == "stable":
+        return "stable", TSUMUGI, TSUMUGI_PY, {}
+
+    runtime_dir, runtime_python = runtime_paths()
+    enhanced_ready = (runtime_dir / ".coverstudio-ready").is_file() and runtime_python.is_file()
+
+    if requested == "auto":
+        if not enhanced_ready:
+            return "stable", TSUMUGI, TSUMUGI_PY, {}
         seed_checkpoints(TSUMUGI, runtime_dir)
-        if profile == "vocals+defrag":
-            fs_exe = find_fluidsynth_executable()
-            if fs_exe is None:
-                raise RuntimeError(
-                    "未找到 FluidSynth 可执行文件（fluidsynth.exe）。"
-                    "请安装 FluidSynth 并加入 PATH，或设置环境变量 TSUMUGI_FLUIDSYNTH_PATH。"
-                )
-            gm_sf2 = find_gm_soundfont(runtime_dir)
-            if gm_sf2 is None:
-                raise RuntimeError(
-                    "未找到本地全乐器 GM SoundFont（如 MuseScore_General.sf2 或 Timbres of Heaven）。"
-                    "请将其放入 SoundFonts 目录，或设置环境变量 TSUMUGI_SOUNDFONT_PATH。"
-                )
-            extra_env["TSUMUGI_FLUIDSYNTH_PATH"] = str(fs_exe)
-            extra_env["TSUMUGI_SOUNDFONT_PATH"] = str(gm_sf2)
+        fs_exe = find_fluidsynth_executable()
+        gm_sf2 = find_gm_soundfont(runtime_dir)
+        if fs_exe is not None and gm_sf2 is not None:
+            return (
+                "vocals+defrag",
+                runtime_dir,
+                runtime_python,
+                {
+                    "TSUMUGI_FLUIDSYNTH_PATH": str(fs_exe),
+                    "TSUMUGI_SOUNDFONT_PATH": str(gm_sf2),
+                },
+            )
+        return "vocals", runtime_dir, runtime_python, {}
+
+    # Explicit vocals / vocals+defrag
+    if not enhanced_ready:
+        raise RuntimeError("尚未安装独立增强转录环境，请先运行: start.bat install-enhanced")
+    seed_checkpoints(TSUMUGI, runtime_dir)
+    if requested == "vocals":
+        return "vocals", runtime_dir, runtime_python, {}
+    if requested == "vocals+defrag":
+        fs_exe = find_fluidsynth_executable()
+        if fs_exe is None:
+            raise RuntimeError(
+                "未找到 FluidSynth 可执行文件（fluidsynth.exe）。"
+                "请安装 FluidSynth 并加入 PATH，或设置环境变量 TSUMUGI_FLUIDSYNTH_PATH。"
+            )
+        gm_sf2 = find_gm_soundfont(runtime_dir)
+        if gm_sf2 is None:
+            raise RuntimeError(
+                "未找到本地全乐器 GM SoundFont（如 MuseScore_General.sf2 或 Timbres of Heaven）。"
+                "请将其放入 SoundFonts 目录，或设置环境变量 TSUMUGI_SOUNDFONT_PATH。"
+            )
+        return (
+            "vocals+defrag",
+            runtime_dir,
+            runtime_python,
+            {
+                "TSUMUGI_FLUIDSYNTH_PATH": str(fs_exe),
+                "TSUMUGI_SOUNDFONT_PATH": str(gm_sf2),
+            },
+        )
+    raise ValueError(f"不支持的转录模式: {requested}")
+
+
+def start(mode: str = "gpu", profile: str = "auto", batch: int | None = None) -> None:
+    check_system()
     if not COVER_PY.is_file() or not TSUMUGI_PY.is_file():
-        raise RuntimeError("尚未安装环境：先双击 01_install.bat。")
+        raise RuntimeError("尚未安装环境：请先运行 start.bat install")
+    effective_profile, runtime_dir, runtime_python, extra_env = resolve_profile(profile)
     if is_port_open(PORT):
         raise RuntimeError(f"端口 {PORT} 已被占用。若 Cover Studio 已启动，打开 http://127.0.0.1:{PORT} 。")
-    batch = get_window_batch_size()
+    if batch is not None:
+        (BASE / ".cover_batch_size").write_text(f"{batch}\n", encoding="ascii")
+    else:
+        batch = get_window_batch_size()
     has_gpu = nvidia_report()
     if not has_gpu:
         raise RuntimeError("未检测到 NVIDIA GPU。请先修复驱动，或自行使用官方 --device cpu 模式。")
     if not check_pytorch(COVER_PY, "Cover Studio"):
-        raise RuntimeError("Cover Studio 的 cu126 GPU PyTorch 未通过自测，请运行 04_check.bat 排查。")
+        raise RuntimeError("Cover Studio 的 cu126 GPU PyTorch 未通过自测，请运行 start.bat check 排查。")
     if mode == "gpu" and not check_pytorch(runtime_python, "tsumugi"):
-        raise RuntimeError("tsumugi 的 GPU PyTorch 未就绪。可以尝试 CPU 转录模式。")
+        raise RuntimeError("tsumugi 的 GPU PyTorch 未就绪。可尝试运行: start.bat --mode transcribe-cpu")
     ffmpeg = ffmpeg_shared_bin()
     if not ffmpeg:
-        say("⚠ 未发现完整 FFmpeg Shared DLL，请先运行 06_fix_ffmpeg_torchcodec.bat；MIDI 模式仍可试用。")
+        say("⚠ 未发现完整 FFmpeg Shared DLL，可运行 start.bat install 自动配置；MIDI 模式仍可试用。")
     DATA.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     cmd = [str(COVER_PY), "-m", "cover_studio", "--host", "127.0.0.1",
            "--port", str(PORT), "--root", str(DATA),
            "--tsumugi-dir", str(runtime_dir), "--tsumugi-python", str(runtime_python),
-           "--tsumugi-profile", profile,
+           "--tsumugi-profile", effective_profile,
            "--pretrained-dir", "", "--checkpoints-dir", "",
            "--device", "cuda", "--tsumugi-device", ("cuda" if mode == "gpu" else "cpu")]
     if ffmpeg:
@@ -376,13 +481,13 @@ def start(mode: str, profile: str = "stable") -> None:
     # Disable GPU compilation (default upstream) to favor stable 6GB inference.
     log_path = LOGS / "cover_studio.log"
     say(f"\n▶ 启动地址：http://127.0.0.1:{PORT}")
-    say(f"▶ 转录：{'GPU (batch='+str(batch)+')' if mode == 'gpu' else 'CPU（翻弹仍使用 GPU）'}")
-    say(f"▶ 项目保存到：{DATA}")
-    say(f"▶ 转录模式：{profile}（stable=原有流程，vocals=人声融合，vocals+defrag=人声融合+持续音合并）")
-    if profile == "vocals+defrag":
+    say(f"▶ 转录设备：{'GPU (batch=' + str(batch) + ')' if mode == 'gpu' else 'CPU（翻弹仍使用 GPU）'}")
+    say(f"▶ 转录模式：{effective_profile}" + ("（自动选择）" if profile == "auto" else ""))
+    say(f"▶ 项目目录：{DATA}")
+    if effective_profile == "vocals+defrag":
         say(f"▶ 持续音合并音色库：{extra_env['TSUMUGI_SOUNDFONT_PATH']}")
         say(f"▶ FluidSynth：{extra_env['TSUMUGI_FLUIDSYNTH_PATH']}")
-    say("▶ 关闭本窗口或按 Ctrl+C 停止服务。首次启动会下载界面；首次处理会下载模型。")
+    say("▶ 关闭本窗口或按 Ctrl+C 停止服务。")
     creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     proc = subprocess.Popen(cmd, cwd=COVER, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8",
@@ -418,26 +523,39 @@ def check() -> None:
     check_pytorch(COVER_PY, "Cover Studio")
     check_pytorch(TSUMUGI_PY, "tsumugi")
     ffmpeg = ffmpeg_shared_bin()
-    say(f"FFmpeg Shared DLL: {ffmpeg or '未找到完整的 FFmpeg Shared（请运行 06_fix_ffmpeg_torchcodec.bat）'}")
+    say(f"FFmpeg Shared DLL: {ffmpeg or '未找到（请运行 start.bat install）'}")
+    effective_profile, runtime_dir, _runtime_py, extra_env = resolve_profile("auto")
+    say(f"默认转录模式 (auto): {effective_profile} ({runtime_dir})")
+    if "TSUMUGI_FLUIDSYNTH_PATH" in extra_env:
+        say(f"FluidSynth: {extra_env['TSUMUGI_FLUIDSYNTH_PATH']}")
+    if "TSUMUGI_SOUNDFONT_PATH" in extra_env:
+        say(f"GM SoundFont (defrag): {extra_env['TSUMUGI_SOUNDFONT_PATH']}")
+    say(f"转录 Batch Size: {get_window_batch_size()}")
     say(f"数据目录：{DATA}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("install", help="clone + install upstream dependencies")
-    sub.add_parser("check", help="check NVIDIA / CUDA / ffmpeg")
-    sub.add_parser("install-enhanced", help="install pinned, isolated vocal transcription runtime")
-    p = sub.add_parser("start", help="start Cover Studio locally")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="action")
+    sub.add_parser("install", help="clone and install CoverStudio + CUDA 12.6 + FFmpeg Shared")
+    sub.add_parser("check", help="diagnose NVIDIA / CUDA / FFmpeg / transcription profile")
+    sub.add_parser("install-enhanced", help="install isolated enhanced vocal transcription runtime")
+    p = sub.add_parser("start", help="start CoverStudio locally (default action)")
     p.add_argument("--mode", choices=("gpu", "transcribe-cpu"), default="gpu")
-    p.add_argument("--profile", choices=("stable", "vocals", "vocals+defrag"), default="stable")
+    p.add_argument("--profile", choices=("auto", "stable", "vocals", "vocals+defrag"), default="auto")
+    p.add_argument("--batch", type=int, choices=(1, 2, 3, 4), default=None, help="transcription window batch size")
     args = parser.parse_args()
+    action = args.action or "start"
     try:
-        if args.action == "install":
+        if action == "install":
             install()
-        elif args.action == "start":
-            start(args.mode, args.profile)
-        elif args.action == "install-enhanced":
+        elif action == "start":
+            start(
+                mode=getattr(args, "mode", "gpu"),
+                profile=getattr(args, "profile", "auto"),
+                batch=getattr(args, "batch", None),
+            )
+        elif action == "install-enhanced":
             from enhanced_transcription import install_enhanced
             install_enhanced()
         else:
