@@ -57,8 +57,12 @@ def main(argv=None) -> None:
     parser.add_argument("--ffmpeg-dir", type=Path, default=None, help="FFmpeg の共有ライブラリ版の bin (Windows)")
     parser.add_argument("--tsumugi-compile", action="store_true", help="採譜で torch.compile を使う")
     parser.add_argument("--tsumugi-device", default="auto", help="採譜のデバイス (auto / cuda / cpu)")
-    parser.add_argument("--tsumugi-profile", choices=("stable", "vocals"), default="stable",
-                        help="stable: 原有转录；vocals: 增强主唱/和声融合")
+    parser.add_argument(
+        "--tsumugi-profile",
+        choices=("stable", "vocals", "vocals+defrag"),
+        default="stable",
+        help="stable: 原有转录；vocals: 增强主唱/和声融合；vocals+defrag: 人声融合 + 持续音合并",
+    )
     parser.add_argument(
         "--sheetsage-model",
         default=None,

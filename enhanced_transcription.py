@@ -1,4 +1,5 @@
 """Install an isolated, pinned Tsumugi runtime without changing the stable one."""
+from collections.abc import Sequence
 from pathlib import Path
 import subprocess
 import sys
@@ -9,11 +10,120 @@ import tempfile
 TSUMUGI_REV = "f97690a37ee22d6bad0074bd0723cf6587758002"
 SHEETSAGE_REV = "edb9e7562be134aac92d1eadf5bfe868453d9386"
 BASE = Path(__file__).resolve().parent
+MIN_GM_SOUNDFONT_BYTES = 1_000_000
+_GM_SOUNDFONT_PRIORITY = (
+    "musescore_general",
+    "generaluser",
+    "fluidr3",
+    "timbres of heaven",
+    "xgm",
+    "general midi",
+)
+_NON_GM_HINT_WORDS = ("piano", "marimba", "harp", "mallets", "musicbox")
 
 
 def runtime_paths():
     root = BASE / "tsumugi-piano-cover" / ".tsumugi" / f"enhanced-{TSUMUGI_REV[:7]}"
     return root, root / ".venv" / "Scripts" / "python.exe"
+
+
+def find_fluidsynth_executable(search_roots: Sequence[Path] | None = None) -> Path | None:
+    """Locate fluidsynth CLI without modifying system PATH."""
+    candidates: list[Path] = []
+    explicit = os.environ.get("TSUMUGI_FLUIDSYNTH_PATH", "").strip()
+    if explicit:
+        candidates.append(Path(explicit).expanduser())
+    env_dir = os.environ.get("COVERSTUDIO_FLUIDSYNTH_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser() / "fluidsynth.exe")
+        candidates.append(Path(env_dir).expanduser() / "fluidsynth")
+    on_path = shutil.which("fluidsynth")
+    if on_path:
+        candidates.append(Path(on_path))
+    roots = tuple(search_roots) if search_roots is not None else (BASE, BASE.parent)
+    for root in roots:
+        candidates.extend(
+            (
+                root / "fluidsynth" / "bin" / "fluidsynth.exe",
+                root / "fluidsynth" / "fluidsynth.exe",
+            )
+        )
+    if search_roots is None:
+        candidates.extend(
+            (
+                Path(r"C:\fluidsynth\bin\fluidsynth.exe"),
+                Path(r"C:\Program Files\FluidSynth\bin\fluidsynth.exe"),
+            )
+        )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def _gm_soundfont_rank(path: Path) -> int | None:
+    name = path.name.lower()
+    if not name.endswith((".sf2", ".sf3")):
+        return None
+    for index, token in enumerate(_GM_SOUNDFONT_PRIORITY):
+        if token in name:
+            return index
+    if any(marker in name for marker in ("_gm", "-gm", " gm", "(gm)", "general")):
+        if not any(word in name for word in _NON_GM_HINT_WORDS):
+            return len(_GM_SOUNDFONT_PRIORITY)
+    return None
+
+
+def find_gm_soundfont(
+    enhanced_dir: Path | None = None,
+    search_dirs: Sequence[Path] | None = None,
+) -> Path | None:
+    """Locate a local full General MIDI SoundFont for Render & Compare defragmentation."""
+    explicit = os.environ.get("TSUMUGI_SOUNDFONT_PATH", "").strip()
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        if candidate.is_file() and candidate.stat().st_size >= MIN_GM_SOUNDFONT_BYTES:
+            return candidate.resolve()
+        return None
+
+    if enhanced_dir is not None:
+        cached = Path(enhanced_dir) / "checkpoints" / "soundfonts" / "MuseScore_General.sf2"
+        if cached.is_file() and cached.stat().st_size >= MIN_GM_SOUNDFONT_BYTES:
+            return cached.resolve()
+
+    folders: list[Path] = []
+    if search_dirs is not None:
+        folders.extend(Path(d) for d in search_dirs)
+    else:
+        env_dirs = os.environ.get("COVERSTUDIO_SOUNDFONT_DIR", "").strip()
+        if env_dirs:
+            folders.extend(Path(part.strip()).expanduser() for part in env_dirs.split(os.pathsep) if part.strip())
+        for base in (BASE, BASE.parent):
+            for name in ("SoundFonts", "soundfonts", "sf2"):
+                folders.append(base / name)
+
+    ranked: list[tuple[int, int, Path]] = []
+    seen: set[str] = set()
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for item in sorted(folder.iterdir()):
+            if not item.is_file():
+                continue
+            key = str(item.resolve()).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            size = item.stat().st_size
+            if size < MIN_GM_SOUNDFONT_BYTES:
+                continue
+            rank = _gm_soundfont_rank(item)
+            if rank is not None:
+                ranked.append((rank, size, item.resolve()))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda entry: (entry[0], entry[1]))
+    return ranked[0][2]
 
 
 def seed_checkpoints(stable: Path, enhanced: Path) -> int:

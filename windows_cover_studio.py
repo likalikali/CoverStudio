@@ -315,12 +315,33 @@ def is_port_open(port: int) -> bool:
 def start(mode: str, profile: str = "stable") -> None:
     check_system()
     runtime_dir, runtime_python = TSUMUGI, TSUMUGI_PY
-    if profile == "vocals":
-        from enhanced_transcription import runtime_paths, seed_checkpoints
+    extra_env: dict[str, str] = {}
+    if profile in ("vocals", "vocals+defrag"):
+        from enhanced_transcription import (
+            find_fluidsynth_executable,
+            find_gm_soundfont,
+            runtime_paths,
+            seed_checkpoints,
+        )
         runtime_dir, runtime_python = runtime_paths()
         if not (runtime_dir / ".coverstudio-ready").is_file() or not runtime_python.is_file():
             raise RuntimeError("请先运行 09_install_enhanced.bat 安装独立增强转录环境。")
         seed_checkpoints(TSUMUGI, runtime_dir)
+        if profile == "vocals+defrag":
+            fs_exe = find_fluidsynth_executable()
+            if fs_exe is None:
+                raise RuntimeError(
+                    "未找到 FluidSynth 可执行文件（fluidsynth.exe）。"
+                    "请安装 FluidSynth 并加入 PATH，或设置环境变量 TSUMUGI_FLUIDSYNTH_PATH。"
+                )
+            gm_sf2 = find_gm_soundfont(runtime_dir)
+            if gm_sf2 is None:
+                raise RuntimeError(
+                    "未找到本地全乐器 GM SoundFont（如 MuseScore_General.sf2 或 Timbres of Heaven）。"
+                    "请将其放入 SoundFonts 目录，或设置环境变量 TSUMUGI_SOUNDFONT_PATH。"
+                )
+            extra_env["TSUMUGI_FLUIDSYNTH_PATH"] = str(fs_exe)
+            extra_env["TSUMUGI_SOUNDFONT_PATH"] = str(gm_sf2)
     if not COVER_PY.is_file() or not TSUMUGI_PY.is_file():
         raise RuntimeError("尚未安装环境：先双击 01_install.bat。")
     if is_port_open(PORT):
@@ -347,6 +368,7 @@ def start(mode: str, profile: str = "stable") -> None:
     if ffmpeg:
         cmd.extend(["--ffmpeg-dir", str(ffmpeg)])
     env = os.environ.copy()
+    env.update(extra_env)
     env["COVERSTUDIO_TSUMUGI_WINDOW_BATCH_SIZE"] = str(batch)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -356,7 +378,10 @@ def start(mode: str, profile: str = "stable") -> None:
     say(f"\n▶ 启动地址：http://127.0.0.1:{PORT}")
     say(f"▶ 转录：{'GPU (batch='+str(batch)+')' if mode == 'gpu' else 'CPU（翻弹仍使用 GPU）'}")
     say(f"▶ 项目保存到：{DATA}")
-    say(f"▶ 转录模式：{profile}（stable=原有流程，vocals=增强人声融合）")
+    say(f"▶ 转录模式：{profile}（stable=原有流程，vocals=人声融合，vocals+defrag=人声融合+持续音合并）")
+    if profile == "vocals+defrag":
+        say(f"▶ 持续音合并音色库：{extra_env['TSUMUGI_SOUNDFONT_PATH']}")
+        say(f"▶ FluidSynth：{extra_env['TSUMUGI_FLUIDSYNTH_PATH']}")
     say("▶ 关闭本窗口或按 Ctrl+C 停止服务。首次启动会下载界面；首次处理会下载模型。")
     creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     proc = subprocess.Popen(cmd, cwd=COVER, env=env, stdout=subprocess.PIPE,
@@ -405,7 +430,7 @@ def main() -> None:
     sub.add_parser("install-enhanced", help="install pinned, isolated vocal transcription runtime")
     p = sub.add_parser("start", help="start Cover Studio locally")
     p.add_argument("--mode", choices=("gpu", "transcribe-cpu"), default="gpu")
-    p.add_argument("--profile", choices=("stable", "vocals"), default="stable")
+    p.add_argument("--profile", choices=("stable", "vocals", "vocals+defrag"), default="stable")
     args = parser.parse_args()
     try:
         if args.action == "install":
