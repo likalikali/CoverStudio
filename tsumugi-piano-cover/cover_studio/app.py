@@ -604,6 +604,8 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
                 result = splice_head_from_source(path, p.source_path, body.seconds)
             except ValueError as e:
                 raise HTTPException(400, str(e)) from e
+            if result["added"] <= 0:
+                raise HTTPException(400, "开头已完整，没有需要从原曲补齐的空缺")
             score_path = p.take_dir(tid) / "score.musicxml"
             score_path.unlink(missing_ok=True)
             p.update_take(
