@@ -223,6 +223,14 @@ const ja = {
   spliceInfo: (time: string, notes: number) => `${time} まで原曲から ${notes} 音を足しました`,
   undoSplice: "頭の補完を元に戻す",
   undoSpliceHelp: "直前の頭の補完の前に戻します (1 段階)",
+  repairPedal: "欠落ペダルを補完",
+  repairPedalHelp:
+    "ペダルが途切れて乾いた区間だけに、小節・コード変化に合わせて延音ペダル (CC64) を自動補完します (既存の音とペダルはそのまま)",
+  confirmRepairPedal: "ペダルが抜けた区間を自動補完しますか？ (既存の音やペダル区間は変更しません)",
+  pedalInfo: (gaps: number, before: number, after: number) =>
+    `ペダル欠落 ${gaps} 区間を補完しました (${before.toFixed(0)}% → ${after.toFixed(0)}%)`,
+  undoPedal: "ペダル補完を元に戻す",
+  undoPedalHelp: "直前のペダル補完の前に戻します (1 段階)",
   wav: "WAV",
   wavRendering: "書き出し中…",
   wavHelp: "ピアノの音源で WAV に書き出す",
@@ -506,6 +514,14 @@ const zh: Dict = {
   spliceInfo: (time, notes) => `已从原曲补入 ${time} 之前的 ${notes} 个音`,
   undoSplice: "撤销开头补齐",
   undoSpliceHelp: "恢复到最近一次补齐之前（一级）",
+  repairPedal: "补齐缺失踏板",
+  repairPedalHelp:
+    "仅针对漏踩延音踏板的干碎段落，按小节、和弦与低音变化自动补齐 CC64 延音（不改动任何音符和已有踏板段）",
+  confirmRepairPedal: "自动补齐该 Take 漏踩延音踏板的干碎段落吗？（所有音符和已有踏板段保持不变）",
+  pedalInfo: (gaps, before, after) =>
+    `已补齐 ${gaps} 处踏板缺失（覆盖率 ${before.toFixed(0)}% → ${after.toFixed(0)}%）`,
+  undoPedal: "撤销踏板补齐",
+  undoPedalHelp: "恢复到最近一次踏板补齐之前（一级）",
   wav: "WAV",
   wavRendering: "导出中…",
   wavHelp: "用钢琴音源导出为 WAV",
@@ -786,6 +802,14 @@ const en: Dict = {
   spliceInfo: (time, notes) => `Filled ${notes} notes from the source before ${time}`,
   undoSplice: "Undo the head fill",
   undoSpliceHelp: "Restore the take from before the latest fill (one level)",
+  repairPedal: "Fill missing pedal",
+  repairPedalHelp:
+    "Insert musical CC64 sustain re-pedaling only in dry pedal-dropout stretches (aligned to bars, chords, and bass changes; existing notes and pedal are untouched)",
+  confirmRepairPedal: "Fill missing sustain-pedal stretches in this take? (All existing notes and pedal sections are kept)",
+  pedalInfo: (gaps, before, after) =>
+    `Filled ${gaps} missing pedal stretch(es) (${before.toFixed(0)}% → ${after.toFixed(0)}%)`,
+  undoPedal: "Undo pedal fill",
+  undoPedalHelp: "Restore the take from before the latest pedal fill (one level)",
   wav: "WAV",
   wavRendering: "Rendering…",
   wavHelp: "Render to WAV with the piano samples",

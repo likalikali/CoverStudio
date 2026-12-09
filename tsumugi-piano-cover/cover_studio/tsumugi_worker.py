@@ -127,32 +127,57 @@ def default_window_batch_size() -> int:
     return value if value in (1, 2, 3, 4) else 1
 
 
-def transcription_options(run, profile: str) -> dict:
+TRANSCRIPTION_PROFILES = ("stable", "vocals", "vocals+defrag")
+
+
+def transcription_options(
+    run,
+    profile: str,
+    *,
+    soundfont_path: Path | str | None = None,
+    fluidsynth_executable: Path | str | None = None,
+) -> dict:
     """Pin new upstream defaults; old Tsumugi remains usable in stable mode."""
-    if profile not in ("stable", "vocals"):
+    if profile not in TRANSCRIPTION_PROFILES:
         raise ValueError(f"Unknown transcription profile: {profile}")
     parameters = inspect.signature(run).parameters
-    if profile == "vocals" and "vocal_melody_source" not in parameters:
+    enhanced = profile in ("vocals", "vocals+defrag")
+    if enhanced and "vocal_melody_source" not in parameters:
         raise RuntimeError("增强转录需要新版 Tsumugi；请先运行 install-enhanced。")
-    options = {
-        "vocal_melody_source": "sheetsage2" if profile == "vocals" else "tsumugi",
+    if profile == "vocals+defrag" and "defragment_with_render_compare" not in parameters:
+        raise RuntimeError("持续音合并需要新版 Tsumugi；请先运行 install-enhanced。")
+    options: dict[str, object] = {
+        "vocal_melody_source": "sheetsage2" if enhanced else "tsumugi",
         "refine_with_render_compare": False,
-        "defragment_with_render_compare": False,
+        "defragment_with_render_compare": profile == "vocals+defrag",
         "quantize_with_render_compare": False,
         "velocity_with_render_compare": False,
     }
-    if profile == "vocals":
+    if enhanced:
         options["low_vram_mode"] = True
+    if profile == "vocals+defrag":
+        options["render_compare_speed"] = "balanced"
+        resolved_sf = soundfont_path or os.environ.get("TSUMUGI_SOUNDFONT_PATH", "").strip() or None
+        resolved_fs = fluidsynth_executable or os.environ.get("TSUMUGI_FLUIDSYNTH_PATH", "").strip() or None
+        if resolved_sf is not None:
+            options["soundfont_path"] = str(resolved_sf)
+        if resolved_fs is not None:
+            options["fluidsynth_executable"] = str(resolved_fs)
     return {key: value for key, value in options.items() if key in parameters}
 
 
 def validate_profile_result(result: dict, profile: str) -> None:
-    # Upstream catches fusion errors and silently falls back. An explicitly
-    # requested enhanced run must not be presented as a successful enhancement.
-    if profile == "vocals" and result.get("vocal_melody_source") != "sheetsage2":
+    # Upstream catches fusion / render-compare errors and silently falls back.
+    # An explicitly requested enhanced run must not be presented as a successful enhancement.
+    if profile in ("vocals", "vocals+defrag") and result.get("vocal_melody_source") != "sheetsage2":
         raise RuntimeError(
             "增强人声融合未完成（可能缺少依赖、显存不足或没有人声 stem）。"
             "未替换原有 MIDI；请检查日志或使用稳定模式。"
+        )
+    if profile == "vocals+defrag" and not result.get("defragmented_with_render_compare"):
+        raise RuntimeError(
+            "持续音合并（Render & Compare）未完成（可能缺少 FluidSynth、GM 音色库或渲染失败）。"
+            "未替换原有 MIDI；请检查日志或改用 vocals / 稳定模式。"
         )
 
 
@@ -164,7 +189,9 @@ def main() -> None:
     parser.add_argument("--work", default=None, help="作業フォルダ (終わったら消す)。省略で --out の隣")
     parser.add_argument("--ffmpeg-dir", default=None, help="FFmpeg の共有ライブラリ版の bin (Windows の torchcodec 用)")
     parser.add_argument("--device", default="auto", help="auto / cuda / cpu")
-    parser.add_argument("--profile", choices=("stable", "vocals"), default="stable")
+    parser.add_argument("--profile", choices=TRANSCRIPTION_PROFILES, default="stable")
+    parser.add_argument("--soundfont", default=None, help="Render & Compare 用の GM SoundFont (.sf2/.sf3)")
+    parser.add_argument("--fluidsynth", default=None, help="FluidSynth 実行ファイルのパス")
     parser.add_argument("--compile", action="store_true", help="torch.compile を使う (初回の準備に時間がかかる)")
     parser.add_argument("--window-batch-size", type=int, default=default_window_batch_size())
     parser.add_argument(
@@ -188,7 +215,12 @@ def main() -> None:
     import torch
     from instrument_agnostic_amt.cli import infer_stem
 
-    options = transcription_options(infer_stem.run_stem_separated_transcription, args.profile)
+    options = transcription_options(
+        infer_stem.run_stem_separated_transcription,
+        args.profile,
+        soundfont_path=args.soundfont,
+        fluidsynth_executable=args.fluidsynth,
+    )
     print(f"Transcription profile: {args.profile}; options={options}", flush=True)
 
     if args.gpu_memory_limit > 0 and torch.cuda.is_available():

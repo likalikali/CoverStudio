@@ -21,7 +21,7 @@ from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint
 
 from .config import ModelConfig
-from .tokenizer import EOS, PAD, TOKEN_GROUPS, BatchGrammar, PianoTokenizer
+from .tokenizer import EOS, PAD, PEDAL_ON, TOKEN_GROUPS, BatchGrammar, PianoTokenizer
 
 # Transformer のブロックの後に挟む処理 (ブロック番号, x) -> x。カバーモデルの cross-attention に使う
 CrossHook = Callable[[int, Tensor], Tensor]
@@ -739,6 +739,7 @@ class PianoARModel(nn.Module):
         progress: Callable[[int, int], None] | None = None,
         bar_beats: Tensor | None = None,
         tempo: Tensor | None = None,
+        pedal_guard: bool = False,
     ) -> list[list[list[int]]]:
         """曲の冒頭から生成し、サンプルごとにパッチのトークン列のリストを返す。
 
@@ -790,7 +791,10 @@ class PianoARModel(nn.Module):
         summaries: list[Tensor] = []  # パッチごとの要約 [rows, D]
         pedal_states: list[bool] = [False] * num_samples
         pedal_history: list[list[bool]] = [[] for _ in range(num_samples)]
+        ever_used_pedal: list[bool] = [False] * num_samples
+        dry_active_bars: list[int] = [0] * num_samples
         done = [False] * num_samples
+        pitch_lo, pitch_hi = tokenizer.pitch_offset, tokenizer.duration_offset
 
         for p in range(num_patches):
             if all(done):
@@ -824,6 +828,15 @@ class PianoARModel(nn.Module):
                     if p < len(prompt):
                         forced[i, : len(prompt[p])] = torch.tensor(prompt[p])
                 forced = forced.to(device)
+            pedal_on_bias = None
+            if pedal_guard:
+                bias_vals = [
+                    0.0
+                    if (not ever_used_pedal[i] or dry_active_bars[i] < 2)
+                    else min(4.5, 2.0 + 1.25 * (dry_active_bars[i] - 2))
+                    for i in range(num_samples)
+                ]
+                pedal_on_bias = torch.tensor(bias_vals, dtype=torch.float32, device=device)
             sequence, pedal_down, song_end = sampler.sample_patch(
                 context,
                 bound.local_step_tensors(p) if bound is not None else {},
@@ -836,13 +849,23 @@ class PianoARModel(nn.Module):
                 time_bias=time_bias[p] if time_bias is not None else None,
                 forced=forced,
                 time_limit=int(bar_beats[p]) * tokenizer.ticks_per_beat if bar_beats is not None else None,
+                pedal_on_bias=pedal_on_bias,
             )
 
             pedal_down, song_end = pedal_down.tolist(), song_end.tolist()
             for i, tokens in enumerate(sequence.tolist()):
                 if done[i]:
                     continue
-                patches[i].append([t for t in tokens if t != PAD])
+                patch_tokens = [t for t in tokens if t != PAD]
+                patches[i].append(patch_tokens)
+                had_pedal = pedal_states[i] or pedal_down[i] or (PEDAL_ON in patch_tokens)
+                if had_pedal:
+                    ever_used_pedal[i] = True
+                    dry_active_bars[i] = 0
+                else:
+                    note_count = sum(1 for t in patch_tokens if pitch_lo <= t < pitch_hi)
+                    if note_count >= 4:
+                        dry_active_bars[i] += 1
                 pedal_states[i] = pedal_down[i]
                 done[i] = song_end[i]
             summaries.append(self.summarize_patches(sequence).repeat(rows // num_samples, 1))
@@ -890,6 +913,7 @@ class LocalSampler:
         time_bias: Tensor | None = None,
         forced: Tensor | None = None,
         time_limit: int | None = None,
+        pedal_on_bias: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         """1 パッチを生成する。time_limit は TIME (拍のトークンでは小節の中の位置) の上限 (これ未満だけを出す)。context [rows, D] は Global の出力、tensors はこのパッチの StepCondition の量。
         guide は rows 行の logits を samples 行にまとめる (cfg)。行 r の入力はサンプル r % samples のトークン。
@@ -906,6 +930,10 @@ class LocalSampler:
         if forced is not None:
             state.forced.copy_(forced)
         state.allow_eos.fill_(allow_eos)
+        if pedal_on_bias is not None:
+            state.pedal_on_bias.copy_(pedal_on_bias)
+        else:
+            state.pedal_on_bias.zero_()
 
         def reset() -> None:
             state.grammar.reset(pedal_down, finished, time_limit)
@@ -989,6 +1017,7 @@ class LocalSampler:
             time_bias=time_bias.clone() if time_bias is not None else None,
             forced=forced.clone() if forced is not None else None,
             allow_eos=torch.ones(1, dtype=torch.bool, device=device),
+            pedal_on_bias=torch.zeros(samples, dtype=torch.float32, device=device),
         )
         self.states[key] = state
         return state
@@ -1011,6 +1040,9 @@ class LocalSampler:
             # EOP はいつも一緒に許されているので、EOS を止めてもパッチは EOP で終われる
             allowed[:, EOS] &= state.allow_eos
             logits = logits.masked_fill(~allowed, float("-inf"))
+            # Gentle guardrail against multi-bar autoregressive pedal-OFF drift;
+            # masked (-inf) positions stay -inf so grammar constraints are never violated.
+            logits[:, PEDAL_ON] = logits[:, PEDAL_ON] + state.pedal_on_bias
             if state.time_bias is not None:
                 logits = _bias_time(logits, state.time_bias.to(logits), self.tokenizer)
             next_token = _sample(logits, temperature, top_p)
@@ -1038,6 +1070,7 @@ class _SamplerState:
     time_bias: Tensor | None
     forced: Tensor | None
     allow_eos: Tensor  # [1]
+    pedal_on_bias: Tensor  # [samples]
     graph: torch.cuda.CUDAGraph | None = None
 
 

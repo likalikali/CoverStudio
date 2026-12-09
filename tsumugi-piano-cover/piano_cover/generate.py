@@ -254,6 +254,7 @@ def generate_covers(
         "context_patches": model.context_patches,
         # 途中で EOS を出して止まらないよう、曲の終わりは原曲の最後の 2 パッチでだけ許す
         "end_after": source.num_patches - 2,
+        "pedal_guard": True,
         "progress": progress,
     }
     if prompt:

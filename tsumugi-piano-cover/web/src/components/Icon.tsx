@@ -25,6 +25,7 @@ const PATHS: Record<string, string> = {
   soundfont: "M3 5h18v14H3zM7 5v9M11 5v9M15 5v9M19 5v14M9 14v5M13 14v5",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   check: "M5 13l4 4L19 7",
+  pedal: "M4 18h16M8 18v-5a4 4 0 0 1 8 0v5M12 4v3",
 };
 
 export function Icon({ name, size = 18, filled }: { name: string; size?: number; filled?: boolean }) {

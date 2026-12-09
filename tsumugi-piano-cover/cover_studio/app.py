@@ -38,7 +38,7 @@ from .web import STATIC_DIR
 log = logging.getLogger(__name__)
 
 # API を変えたら上げる。画面 (web/src/api.ts の API_VERSION) と違えば、画面がサーバの起動し直しを促す
-API_VERSION = 7
+API_VERSION = 8
 AUDIO_EXTS = (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac")
 MIDI_EXTS = (".mid", ".midi")
 # 画面の設定の既定値 (CoverParams の既定値のうち、Cover Studio だけで変えるもの)。拍のトークンのモデル (b4 / 5a) を
@@ -633,6 +633,58 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             score_path = p.take_dir(tid) / "score.musicxml"
             score_path.unlink(missing_ok=True)
             p.update_take(tid, duration=result["duration"], notes=result["notes"], splice=None, score=None)
+            return detail(p)
+
+    @app.post("/api/projects/{pid}/takes/{tid}/pedal")
+    def repair_pedal_take(pid: str, tid: str):
+        """漏踩延音踏板的干碎段落自动按小节/和弦补齐 CC64 踏板（保留原有音符和已有踏板，可撤销）"""
+        from .midi_pedal import repair_missing_pedal
+
+        with runner.project_lock(pid):
+            p = open_project(pid)
+            take = take_edit_allowed(p, pid, tid)
+            path = p.take_midi(tid)
+            if not path.is_file():
+                raise HTTPException(404, "まだ生成していません")
+            validate_take_midi(p, take, path)
+            try:
+                result = repair_missing_pedal(
+                    path,
+                    source_path=p.source_path if p.has_source else None,
+                    sheetsage_path=p.dir / "sheetsage.json",
+                )
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            p.update_take(
+                tid,
+                duration=result["duration"],
+                notes=result["notes"],
+                pedal={
+                    "gaps_fixed": result["gaps_fixed"],
+                    "added_events": result["added_events"],
+                    "coverage_before": result["coverage_before"],
+                    "coverage_after": result["coverage_after"],
+                    "created": now(),
+                },
+            )
+            return detail(p)
+
+    @app.post("/api/projects/{pid}/takes/{tid}/pedal/undo")
+    def undo_pedal_take(pid: str, tid: str):
+        """撤销直前一次踏板补齐（保留单层备份）"""
+        from .midi_pedal import undo_pedal_repair
+
+        with runner.project_lock(pid):
+            p = open_project(pid)
+            take_edit_allowed(p, pid, tid)
+            path = p.take_midi(tid)
+            if not path.is_file():
+                raise HTTPException(404, "まだ生成していません")
+            try:
+                result = undo_pedal_repair(path)
+            except FileNotFoundError as e:
+                raise HTTPException(404, str(e)) from e
+            p.update_take(tid, duration=result["duration"], notes=result["notes"], pedal=None)
             return detail(p)
 
     def expected_take_midi_end(p: Project, take: dict) -> float | None:
