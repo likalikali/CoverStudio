@@ -11,6 +11,7 @@ from cover_studio.midi_trim import (
     _seconds_to_tick,
     take_trim_backup,
     trim_take_midi,
+    trim_trailing_hallucinations,
     undo_take_trim,
 )
 
@@ -217,3 +218,102 @@ def test_trim_real_take_survives_symusic_roundtrip_and_view(tmp_path):
     assert trimmed["notes"]
     assert all(n[0] + n[1] <= cut + 1.0 for n in trimmed["notes"])
     assert all(a <= cut + 1.0 for a, _b in trimmed["pedals"])
+
+
+def _write_simple_midi(path: Path, notes: list[tuple[int, int, int, int]], *, pedal: list[tuple[int, int]] | None = None):
+    """notes: list of (channel, pitch, start_tick, end_tick)."""
+    meta = [(0, mido.MetaMessage("set_tempo", tempo=500_000, time=0))]
+    events: list[tuple[int, mido.Message]] = []
+    for ch, pitch, start, end in notes:
+        events.append(on(ch, pitch, start))
+        events.append(off(ch, pitch, end))
+    for tick, val in pedal or []:
+        events.append((tick, mido.Message("control_change", channel=0, control=64, value=val, time=0)))
+    midi = mido.MidiFile(type=1, ticks_per_beat=TPB)
+    midi.tracks.append(build_track(meta))
+    midi.tracks.append(build_track(events))
+    midi.save(str(path))
+    return path
+
+
+def test_auto_trim_keeps_normal_ending_with_natural_ringout(tmp_path):
+    source = _write_simple_midi(
+        tmp_path / "source.mid",
+        [(0, 60, 0, 2 * TPS), (0, 64, 2 * TPS, 4 * TPS)],
+    )
+    # Final chord starts at 3.8s (before source end 4.0s) and rings out until 5.5s -> must NOT be trimmed!
+    cover = _write_simple_midi(
+        tmp_path / "cover.mid",
+        [(0, 60, 0, 2 * TPS), (0, 64, int(3.8 * TPS), int(5.5 * TPS))],
+        pedal=[(int(3.8 * TPS), 127), (int(5.4 * TPS), 0)],
+    )
+    assert trim_trailing_hallucinations(cover, source) is None
+    assert not take_trim_backup(cover)
+
+
+def test_auto_trim_removes_stray_notes_past_source_end_and_keeps_ringout(tmp_path):
+    source = _write_simple_midi(
+        tmp_path / "source.mid",
+        [(0, 60, 0, 2 * TPS), (0, 64, 2 * TPS, 10 * TPS)],
+    )
+    # Legit final chord starts at 9.0s and rings to 10.6s, then stray notes start at 10.8s & 11.2s
+    cover = _write_simple_midi(
+        tmp_path / "cover.mid",
+        [
+            (0, 60, 0, 2 * TPS),
+            (0, 64, 9 * TPS, int(10.6 * TPS)),
+            (0, 72, int(10.8 * TPS), int(11.1 * TPS)),
+            (0, 76, int(11.2 * TPS), int(11.6 * TPS)),
+        ],
+        pedal=[(9 * TPS, 127), (int(11.5 * TPS), 0)],
+    )
+    res = trim_trailing_hallucinations(cover, source)
+    assert res is not None
+    assert res["auto"] is True
+    assert res["removed"] == 2
+    assert res["notes"] == 2
+    assert take_trim_backup(cover)
+
+    # Original final chord at 9.0-10.6s still rings out intact, and undo restores all 4 notes.
+    mid = mido.MidiFile(str(cover))
+    assert note_ons(mid.tracks[1]) == [(0, 60), (9 * TPS, 64)]
+    offs = {m.note: t for t, m in abs_events(mid.tracks[1]) if m.type == "note_off"}
+    assert offs[64] == int(10.6 * TPS)
+
+    restored = undo_take_trim(cover)
+    assert restored["notes"] == 4
+
+
+def test_auto_trim_removes_post_silence_tail_burst(tmp_path):
+    # Source last note onset at 10.0s, rings to 13.5s
+    source = _write_simple_midi(
+        tmp_path / "source.mid",
+        [(0, 60, 0, 5 * TPS), (0, 64, 10 * TPS, int(13.5 * TPS))],
+    )
+    # Cover finishes at 10.5s, 2.7s of silence, then stray burst starting at 13.2s..14.0s past source end
+    cover = _write_simple_midi(
+        tmp_path / "cover.mid",
+        [
+            (0, 60, 0, 5 * TPS),
+            (0, 64, 10 * TPS, int(10.5 * TPS)),
+            (0, 72, int(13.2 * TPS), int(13.6 * TPS)),
+            (0, 75, int(13.8 * TPS), int(14.2 * TPS)),
+        ],
+    )
+    res = trim_trailing_hallucinations(cover, source)
+    assert res is not None
+    assert res["removed"] == 2
+    assert res["notes"] == 2
+
+
+def test_auto_trim_never_cuts_mid_song_pause_when_source_continues(tmp_path):
+    # Source has a dramatic 2.5s pause before a final cadence at 13.0s -> must NOT trim!
+    source = _write_simple_midi(
+        tmp_path / "source.mid",
+        [(0, 60, 0, 5 * TPS), (0, 64, 10 * TPS, int(10.4 * TPS)), (0, 67, 13 * TPS, 14 * TPS)],
+    )
+    cover = _write_simple_midi(
+        tmp_path / "cover.mid",
+        [(0, 60, 0, 5 * TPS), (0, 64, 10 * TPS, int(10.4 * TPS)), (0, 67, 13 * TPS, 14 * TPS)],
+    )
+    assert trim_trailing_hallucinations(cover, source) is None
