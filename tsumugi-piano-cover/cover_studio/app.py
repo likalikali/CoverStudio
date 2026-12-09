@@ -24,21 +24,21 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from .engine import Engine
 from .jobs import Job, LiveTranscription, Runner
 from .project import Project, now, projects, safe_name
-from .soundfont import SoundFontService
+from .soundfont import SoundFontService, convert_wav_bytes_to_mp3
 from .styles import StyleStore
 from .web import STATIC_DIR
 
 log = logging.getLogger(__name__)
 
 # API を変えたら上げる。画面 (web/src/api.ts の API_VERSION) と違えば、画面がサーバの起動し直しを促す
-API_VERSION = 8
+API_VERSION = 9
 AUDIO_EXTS = (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac")
 MIDI_EXTS = (".mid", ".midi")
 # 画面の設定の既定値 (CoverParams の既定値のうち、Cover Studio だけで変えるもの)。拍のトークンのモデル (b4 / 5a) を
@@ -800,6 +800,37 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             name = f"{safe_name(p.data['title'])}_{take['name'] or tid}.wav"
             headers["Content-Disposition"] = _attachment(name)
         return FileResponse(wav_path, media_type="audio/wav", headers=headers)
+
+    @app.get("/api/projects/{pid}/takes/{tid}/render.mp3")
+    def render_take_mp3(pid: str, tid: str, download: bool = False):
+        p = open_project(pid)
+        take = find_take(p, tid)
+        path = p.take_midi(tid)
+        if not path.is_file():
+            raise HTTPException(404, "まだ生成していません")
+        validate_take_midi(p, take, path)
+        mp3_path = soundfonts.render_midi_to_mp3(path, is_source=False)
+        headers = {"Cache-Control": "no-cache"}
+        if download:
+            name = f"{safe_name(p.data['title'])}_{take['name'] or tid}.mp3"
+            headers["Content-Disposition"] = _attachment(name)
+        return FileResponse(mp3_path, media_type="audio/mpeg", headers=headers)
+
+    @app.post("/api/audio/mp3")
+    async def transcode_audio_mp3(request: Request):
+        """Convert browser-rendered WAV bytes (built-in piano mode) into MP3."""
+        raw = await request.body()
+        if not raw:
+            raise HTTPException(400, "音频内容为空")
+        if len(raw) > 256 * 1024 * 1024:
+            raise HTTPException(413, "音频文件过大")
+        try:
+            mp3_bytes = convert_wav_bytes_to_mp3(raw)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except RuntimeError as e:
+            raise HTTPException(500, str(e)) from e
+        return Response(content=mp3_bytes, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
     # ------------------------------------------------------------ 好み
     def style_view(style: dict) -> dict:

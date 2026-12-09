@@ -150,7 +150,7 @@ type DetailProps = {
   // 欠落した延音ペダル区間を補完する (midi_pedal.py)
   onRepairPedal: () => Promise<void>;
   onUndoPedal: () => void;
-  onWav: () => Promise<void>;
+  onAudioDownload: (format: "wav" | "mp3") => Promise<void>;
   onDelete: () => void;
   // 楽譜化 (原曲の音源のないプロジェクトでは scoreBlocked に理由を入れる)
   scoreModel: string | null;
@@ -242,7 +242,7 @@ export function TakeDetail(props: DetailProps) {
   const t = useT();
   const [name, setName] = useState(take.name);
   const [memo, setMemo] = useState(take.memo);
-  const [rendering, setRendering] = useState(false);
+  const [renderingFormat, setRenderingFormat] = useState<"wav" | "mp3" | null>(null);
   useEffect(() => {
     setName(take.name);
     setMemo(take.memo);
@@ -322,18 +322,33 @@ export function TakeDetail(props: DetailProps) {
         </a>
         <button
           className="btn"
-          disabled={!done || rendering}
+          disabled={!done || renderingFormat !== null}
           onClick={async () => {
-            setRendering(true);
+            setRenderingFormat("wav");
             try {
-              await props.onWav();
+              await props.onAudioDownload("wav");
             } finally {
-              setRendering(false);
+              setRenderingFormat(null);
             }
           }}
           title={t.wavHelp}
         >
-          <Icon name="download" size={16} /> {rendering ? t.wavRendering : t.wav}
+          <Icon name="download" size={16} /> {renderingFormat === "wav" ? t.wavRendering : t.wav}
+        </button>
+        <button
+          className="btn"
+          disabled={!done || renderingFormat !== null}
+          onClick={async () => {
+            setRenderingFormat("mp3");
+            try {
+              await props.onAudioDownload("mp3");
+            } finally {
+              setRenderingFormat(null);
+            }
+          }}
+          title={t.mp3Help}
+        >
+          <Icon name="download" size={16} /> {renderingFormat === "mp3" ? t.mp3Rendering : t.mp3}
         </button>
         <button className="btn danger" onClick={props.onDelete} title={t.delete}>
           <Icon name="trash" size={16} />

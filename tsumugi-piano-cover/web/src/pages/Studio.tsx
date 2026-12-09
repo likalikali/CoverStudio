@@ -11,7 +11,7 @@ import { ScoreViewer } from "../components/ScoreViewer";
 import { TakeCard, TakeDetail } from "../components/Takes";
 import { progressText, useT } from "../i18n";
 import { formatTime } from "../params";
-import { downloadCoverWav, getPlayer, type Player } from "../player";
+import { downloadCoverWav, getPlayer, renderCoverWavBlob, type Player } from "../player";
 
 // 「作る」欄の設定は曲をまたいで同じものを使う (別の曲へ移っても、変えた設定のまま続けられる)
 const DRAFT_KEY = "cover-studio:draft";
@@ -546,13 +546,25 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
                   await qc.invalidateQueries({ queryKey: ["take-view", pid, selectedTake.id] });
                 })
               }
-              onWav={() =>
+              onAudioDownload={(format) =>
                 run(async () => {
-                  const filename = `${data.title}_${takeLabel(selectedTake, t)}.wav`;
+                  const filename = `${data.title}_${takeLabel(selectedTake, t)}.${format}`;
+                  const triggerDownload = (blob: Blob) => {
+                    const blobUrl = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = blobUrl;
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+                  };
                   if (soundfont?.mode === "soundfont" && soundfont.path) {
-                    const res = await fetch(
-                      urls.takeRenderWav(pid, selectedTake.id, soundfont.version, takeMidiVersion, true),
-                    );
+                    const url =
+                      format === "mp3"
+                        ? urls.takeRenderMp3(pid, selectedTake.id, soundfont.version, takeMidiVersion, true)
+                        : urls.takeRenderWav(pid, selectedTake.id, soundfont.version, takeMidiVersion, true);
+                    const res = await fetch(url);
                     if (!res.ok) {
                       let msg = `${res.status} ${res.statusText}`;
                       try {
@@ -563,19 +575,17 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
                       }
                       throw new Error(msg);
                     }
-                    const blob = await res.blob();
-                    const blobUrl = URL.createObjectURL(blob);
-                    const a = document.createElement("a");
-                    a.href = blobUrl;
-                    a.download = filename;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+                    triggerDownload(await res.blob());
                     return;
                   }
                   const view = takeView.data ?? (await api.takeView(pid, selectedTake.id));
-                  await downloadCoverWav(view.notes, filename);
+                  if (format === "mp3") {
+                    const wavBlob = await renderCoverWavBlob(view.notes);
+                    const mp3Blob = await api.wavToMp3(wavBlob);
+                    triggerDownload(mp3Blob);
+                  } else {
+                    await downloadCoverWav(view.notes, filename);
+                  }
                 })
               }
               onDelete={() => deleteTake(selectedTake)}

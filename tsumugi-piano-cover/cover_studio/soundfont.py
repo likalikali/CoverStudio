@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
@@ -201,6 +202,94 @@ def _norm_path_key(path: str) -> str:
     return path.lower() if os.name == "nt" else path
 
 
+def find_ffmpeg_executable() -> str | None:
+    """Locate an ffmpeg binary (preferring explicit env, PATH, or local .tsumugi bundled ffmpeg)."""
+    candidates: list[Path] = []
+    for env_name in ("COVERSTUDIO_FFMPEG_PATH", "FFMPEG_BIN"):
+        raw = os.environ.get(env_name, "").strip().strip('"').strip("'")
+        if not raw:
+            continue
+        p = Path(raw)
+        if p.is_dir():
+            candidates.append(p / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg"))
+        else:
+            candidates.append(p)
+
+    which_exe = shutil.which("ffmpeg")
+    if which_exe:
+        candidates.append(Path(which_exe))
+
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    here = Path(__file__).resolve()
+    for parent in here.parents[:5]:
+        for sub in (".tsumugi/ffmpeg-shared/bin", "ffmpeg-shared/bin", "ffmpeg/bin"):
+            candidates.append(parent / sub / exe_name)
+
+    seen: set[str] = set()
+    for cand in candidates:
+        key = _norm_path_key(str(cand))
+        if key in seen:
+            continue
+        seen.add(key)
+        if cand.is_file():
+            return str(cand.resolve())
+    return None
+
+
+def transcode_wav_to_mp3(wav_path: Path, mp3_path: Path, *, bitrate: str = "320k") -> Path:
+    """Transcode a WAV file to high-quality MP3 atomically via ffmpeg (libmp3lame)."""
+    ffmpeg = find_ffmpeg_executable()
+    if not ffmpeg:
+        raise ValueError("未检测到 FFmpeg，无法导出 MP3（请先安装 FFmpeg 或改用 WAV 导出）")
+    wav_path = Path(wav_path).resolve()
+    mp3_path = Path(mp3_path).resolve()
+    mp3_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = mp3_path.with_name(f".{mp3_path.stem}.{uuid.uuid4().hex}.mp3")
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(wav_path),
+                "-vn",
+                "-codec:a",
+                "libmp3lame",
+                "-b:a",
+                bitrate,
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+        )
+        if proc.returncode != 0 or not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+            err = (proc.stderr or "").strip() or f"ffmpeg exited with code {proc.returncode}"
+            raise RuntimeError(f"FFmpeg 转码 MP3 失败: {err}")
+        os.replace(tmp_path, mp3_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return mp3_path
+
+
+def convert_wav_bytes_to_mp3(wav_bytes: bytes, *, bitrate: str = "320k") -> bytes:
+    """Convert raw WAV bytes (e.g. from built-in browser synth) to MP3 bytes."""
+    if not wav_bytes or len(wav_bytes) < 44 or wav_bytes[:4] != b"RIFF":
+        raise ValueError("无效的 WAV 音频数据")
+    with tempfile.TemporaryDirectory(prefix="coverstudio_mp3_") as td:
+        td_path = Path(td)
+        wav_path = td_path / "input.wav"
+        mp3_path = td_path / "output.mp3"
+        wav_path.write_bytes(wav_bytes)
+        transcode_wav_to_mp3(wav_path, mp3_path, bitrate=bitrate)
+        return mp3_path.read_bytes()
+
+
 def _validate_sf_path(raw_path: str) -> Path:
     text = raw_path.strip().strip('"').strip("'")
     if not text:
@@ -233,6 +322,7 @@ class SoundFontService:
         self.cache_dir = self.root / ".soundfont_cache"
         self._config_lock = threading.Lock()
         self._synth_lock = threading.Lock()
+        self._mp3_lock = threading.Lock()
         self._lib, self._lib_path, self._lib_error = _find_fluidsynth_lib()
         self._loaded: _LoadedSynth | None = None
         self._config = self._load_config()
@@ -724,6 +814,30 @@ class SoundFontService:
         self._prune_cache()
         return out_path
 
+    def render_midi_to_mp3(
+        self, midi_path: Path, *, is_source: bool = False, bitrate: str = "320k"
+    ) -> Path:
+        """Render a MIDI file with the active SoundFont and return the cached MP3 path."""
+        wav_path = self.render_midi_to_wav(midi_path, is_source=is_source)
+        mp3_path = wav_path.with_suffix(".mp3")
+        if mp3_path.is_file():
+            try:
+                if mp3_path.stat().st_mtime_ns >= wav_path.stat().st_mtime_ns:
+                    os.utime(mp3_path, None)
+                    return mp3_path
+            except OSError:
+                pass
+        with self._mp3_lock:
+            if mp3_path.is_file():
+                try:
+                    if mp3_path.stat().st_mtime_ns >= wav_path.stat().st_mtime_ns:
+                        return mp3_path
+                except OSError:
+                    pass
+            transcode_wav_to_mp3(wav_path, mp3_path, bitrate=bitrate)
+        self._prune_cache()
+        return mp3_path
+
     def _render_locked(
         self,
         loaded: _LoadedSynth,
@@ -809,7 +923,7 @@ class SoundFontService:
     def _prune_cache(self) -> None:
         try:
             files = sorted(
-                (p for p in self.cache_dir.glob("*.wav") if p.is_file()),
+                (p for p in self.cache_dir.iterdir() if p.is_file() and p.suffix.lower() in (".wav", ".mp3")),
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
