@@ -312,8 +312,15 @@ def is_port_open(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-def start(mode: str) -> None:
+def start(mode: str, profile: str = "stable") -> None:
     check_system()
+    runtime_dir, runtime_python = TSUMUGI, TSUMUGI_PY
+    if profile == "vocals":
+        from enhanced_transcription import runtime_paths, seed_checkpoints
+        runtime_dir, runtime_python = runtime_paths()
+        if not (runtime_dir / ".coverstudio-ready").is_file() or not runtime_python.is_file():
+            raise RuntimeError("请先运行 09_install_enhanced.bat 安装独立增强转录环境。")
+        seed_checkpoints(TSUMUGI, runtime_dir)
     if not COVER_PY.is_file() or not TSUMUGI_PY.is_file():
         raise RuntimeError("尚未安装环境：先双击 01_install.bat。")
     if is_port_open(PORT):
@@ -324,7 +331,7 @@ def start(mode: str) -> None:
         raise RuntimeError("未检测到 NVIDIA GPU。请先修复驱动，或自行使用官方 --device cpu 模式。")
     if not check_pytorch(COVER_PY, "Cover Studio"):
         raise RuntimeError("Cover Studio 的 cu126 GPU PyTorch 未通过自测，请运行 04_check.bat 排查。")
-    if mode == "gpu" and not check_pytorch(TSUMUGI_PY, "tsumugi"):
+    if mode == "gpu" and not check_pytorch(runtime_python, "tsumugi"):
         raise RuntimeError("tsumugi 的 GPU PyTorch 未就绪。可以尝试 CPU 转录模式。")
     ffmpeg = ffmpeg_shared_bin()
     if not ffmpeg:
@@ -333,7 +340,8 @@ def start(mode: str) -> None:
     LOGS.mkdir(parents=True, exist_ok=True)
     cmd = [str(COVER_PY), "-m", "cover_studio", "--host", "127.0.0.1",
            "--port", str(PORT), "--root", str(DATA),
-           "--tsumugi-dir", str(TSUMUGI), "--tsumugi-python", str(TSUMUGI_PY),
+           "--tsumugi-dir", str(runtime_dir), "--tsumugi-python", str(runtime_python),
+           "--tsumugi-profile", profile,
            "--pretrained-dir", "", "--checkpoints-dir", "",
            "--device", "cuda", "--tsumugi-device", ("cuda" if mode == "gpu" else "cpu")]
     if ffmpeg:
@@ -348,6 +356,7 @@ def start(mode: str) -> None:
     say(f"\n▶ 启动地址：http://127.0.0.1:{PORT}")
     say(f"▶ 转录：{'GPU (batch='+str(batch)+')' if mode == 'gpu' else 'CPU（翻弹仍使用 GPU）'}")
     say(f"▶ 项目保存到：{DATA}")
+    say(f"▶ 转录模式：{profile}（stable=原有流程，vocals=增强人声融合）")
     say("▶ 关闭本窗口或按 Ctrl+C 停止服务。首次启动会下载界面；首次处理会下载模型。")
     creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     proc = subprocess.Popen(cmd, cwd=COVER, env=env, stdout=subprocess.PIPE,
@@ -393,14 +402,19 @@ def main() -> None:
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("install", help="clone + install upstream dependencies")
     sub.add_parser("check", help="check NVIDIA / CUDA / ffmpeg")
+    sub.add_parser("install-enhanced", help="install pinned, isolated vocal transcription runtime")
     p = sub.add_parser("start", help="start Cover Studio locally")
     p.add_argument("--mode", choices=("gpu", "transcribe-cpu"), default="gpu")
+    p.add_argument("--profile", choices=("stable", "vocals"), default="stable")
     args = parser.parse_args()
     try:
         if args.action == "install":
             install()
         elif args.action == "start":
-            start(args.mode)
+            start(args.mode, args.profile)
+        elif args.action == "install-enhanced":
+            from enhanced_transcription import install_enhanced
+            install_enhanced()
         else:
             check()
     except Exception as e:

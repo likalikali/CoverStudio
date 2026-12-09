@@ -57,6 +57,8 @@ def main(argv=None) -> None:
     parser.add_argument("--ffmpeg-dir", type=Path, default=None, help="FFmpeg の共有ライブラリ版の bin (Windows)")
     parser.add_argument("--tsumugi-compile", action="store_true", help="採譜で torch.compile を使う")
     parser.add_argument("--tsumugi-device", default="auto", help="採譜のデバイス (auto / cuda / cpu)")
+    parser.add_argument("--tsumugi-profile", choices=("stable", "vocals"), default="stable",
+                        help="stable: 原有转录；vocals: 增强主唱/和声融合")
     parser.add_argument(
         "--sheetsage-model",
         default=None,
@@ -86,6 +88,7 @@ def main(argv=None) -> None:
     if tsumugi is not None:
         tsumugi.compile = args.tsumugi_compile
         tsumugi.device = args.tsumugi_device
+        tsumugi.profile = args.tsumugi_profile
         print(f"tsumugi: {tsumugi.dir} ({tsumugi.python})")
     else:
         print("tsumugi が見つかりません。採譜は使えません (採譜済みの MIDI を音源と一緒に入れれば生成はできます)")

@@ -1,0 +1,514 @@
+{
+  "0": {
+    "class": "piano",
+    "name": "Acoustic Grand Piano"
+  },
+  "1": {
+    "class": "piano",
+    "name": "Bright Acoustic Piano"
+  },
+  "10": {
+    "class": "chromatic_percussion",
+    "name": "Music Box"
+  },
+  "100": {
+    "class": "synth_fx",
+    "name": "FX 5 (brightness)"
+  },
+  "101": {
+    "class": "synth_fx",
+    "name": "FX 6 (goblins)"
+  },
+  "102": {
+    "class": "synth_fx",
+    "name": "FX 7 (echoes)"
+  },
+  "103": {
+    "class": "synth_fx",
+    "name": "FX 8 (sci-fi)"
+  },
+  "104": {
+    "class": "ethnic",
+    "name": "Sitar"
+  },
+  "105": {
+    "class": "ethnic",
+    "name": "Banjo"
+  },
+  "106": {
+    "class": "ethnic",
+    "name": "Shamisen"
+  },
+  "107": {
+    "class": "ethnic",
+    "name": "Koto"
+  },
+  "108": {
+    "class": "ethnic",
+    "name": "Kalimba"
+  },
+  "109": {
+    "class": "ethnic",
+    "name": "Bagpipe"
+  },
+  "11": {
+    "class": "chromatic_percussion",
+    "name": "Vibraphone"
+  },
+  "110": {
+    "class": "ethnic",
+    "name": "Fiddle"
+  },
+  "111": {
+    "class": "ethnic",
+    "name": "Shanai"
+  },
+  "112": {
+    "class": "percussive_fx",
+    "name": "Tinkle Bell"
+  },
+  "113": {
+    "class": "percussive_fx",
+    "name": "Agogo"
+  },
+  "114": {
+    "class": "percussive_fx",
+    "name": "Steel Drums"
+  },
+  "115": {
+    "class": "percussive_fx",
+    "name": "Woodblock"
+  },
+  "116": {
+    "class": "percussive_fx",
+    "name": "Taiko Drum"
+  },
+  "117": {
+    "class": "percussive_fx",
+    "name": "Melodic Tom"
+  },
+  "118": {
+    "class": "percussive_fx",
+    "name": "Synth Drum"
+  },
+  "119": {
+    "class": "percussive_fx",
+    "name": "Reverse Cymbal"
+  },
+  "12": {
+    "class": "chromatic_percussion",
+    "name": "Marimba"
+  },
+  "120": {
+    "class": "sound_fx",
+    "name": "Guitar Fret Noise"
+  },
+  "121": {
+    "class": "sound_fx",
+    "name": "Breath Noise"
+  },
+  "122": {
+    "class": "sound_fx",
+    "name": "Seashore"
+  },
+  "123": {
+    "class": "sound_fx",
+    "name": "Bird Tweet"
+  },
+  "124": {
+    "class": "sound_fx",
+    "name": "Telephone Ring"
+  },
+  "125": {
+    "class": "sound_fx",
+    "name": "Helicopter"
+  },
+  "126": {
+    "class": "sound_fx",
+    "name": "Applause"
+  },
+  "127": {
+    "class": "sound_fx",
+    "name": "Gunshot"
+  },
+  "13": {
+    "class": "chromatic_percussion",
+    "name": "Xylophone"
+  },
+  "14": {
+    "class": "chromatic_percussion",
+    "name": "Tubular Bells"
+  },
+  "15": {
+    "class": "chromatic_percussion",
+    "name": "Dulcimer"
+  },
+  "16": {
+    "class": "organ",
+    "name": "Drawbar Organ"
+  },
+  "17": {
+    "class": "organ",
+    "name": "Percussive Organ"
+  },
+  "18": {
+    "class": "organ",
+    "name": "Rock Organ"
+  },
+  "19": {
+    "class": "organ",
+    "name": "Church Organ"
+  },
+  "2": {
+    "class": "electric_piano",
+    "name": "Electric Grand Piano"
+  },
+  "20": {
+    "class": "organ",
+    "name": "Reed Organ"
+  },
+  "21": {
+    "class": "accordion_family",
+    "name": "Accordion"
+  },
+  "22": {
+    "class": "harmonica",
+    "name": "Harmonica"
+  },
+  "23": {
+    "class": "accordion_family",
+    "name": "Tango Accordion"
+  },
+  "24": {
+    "class": "acoustic_guitar",
+    "name": "Acoustic Guitar (nylon)"
+  },
+  "25": {
+    "class": "acoustic_guitar",
+    "name": "Acoustic Guitar (steel)"
+  },
+  "26": {
+    "class": "electric_guitar_clean",
+    "name": "Electric Guitar (jazz)"
+  },
+  "27": {
+    "class": "electric_guitar_clean",
+    "name": "Electric Guitar (clean)"
+  },
+  "28": {
+    "class": "electric_guitar_muted",
+    "name": "Electric Guitar (muted)"
+  },
+  "29": {
+    "class": "distorted_guitar",
+    "name": "Overdriven Guitar"
+  },
+  "3": {
+    "class": "piano",
+    "name": "Honky-tonk Piano"
+  },
+  "30": {
+    "class": "distorted_guitar",
+    "name": "Distortion Guitar"
+  },
+  "31": {
+    "class": "guitar_harmonics",
+    "name": "Guitar Harmonics"
+  },
+  "32": {
+    "class": "acoustic_bass",
+    "name": "Acoustic Bass"
+  },
+  "33": {
+    "class": "electric_bass",
+    "name": "Electric Bass (finger)"
+  },
+  "34": {
+    "class": "electric_bass",
+    "name": "Electric Bass (pick)"
+  },
+  "35": {
+    "class": "electric_bass",
+    "name": "Fretless Bass"
+  },
+  "36": {
+    "class": "slap_bass",
+    "name": "Slap Bass 1"
+  },
+  "37": {
+    "class": "slap_bass",
+    "name": "Slap Bass 2"
+  },
+  "38": {
+    "class": "synth_bass",
+    "name": "Synth Bass 1"
+  },
+  "39": {
+    "class": "synth_bass",
+    "name": "Synth Bass 2"
+  },
+  "4": {
+    "class": "electric_piano",
+    "name": "Electric Piano 1"
+  },
+  "40": {
+    "class": "strings",
+    "name": "Violin"
+  },
+  "41": {
+    "class": "strings",
+    "name": "Viola"
+  },
+  "42": {
+    "class": "strings",
+    "name": "Cello"
+  },
+  "43": {
+    "class": "strings",
+    "name": "Contrabass"
+  },
+  "44": {
+    "class": "strings",
+    "name": "Tremolo Strings"
+  },
+  "45": {
+    "class": "pizzicato_strings",
+    "name": "Pizzicato Strings"
+  },
+  "46": {
+    "class": "orchestral_harp",
+    "name": "Orchestral Harp"
+  },
+  "47": {
+    "class": "timpani",
+    "name": "Timpani"
+  },
+  "48": {
+    "class": "strings",
+    "name": "String Ensemble 1"
+  },
+  "49": {
+    "class": "strings",
+    "name": "String Ensemble 2"
+  },
+  "5": {
+    "class": "electric_piano",
+    "name": "Electric Piano 2"
+  },
+  "50": {
+    "class": "strings",
+    "name": "Synth Strings 1"
+  },
+  "51": {
+    "class": "strings",
+    "name": "Synth Strings 2"
+  },
+  "52": {
+    "class": "choir",
+    "name": "Choir Aahs"
+  },
+  "53": {
+    "class": "choir",
+    "name": "Voice Oohs"
+  },
+  "54": {
+    "class": "choir",
+    "name": "Synth Choir"
+  },
+  "55": {
+    "class": "orchestra_hit",
+    "name": "Orchestra Hit"
+  },
+  "56": {
+    "class": "brass",
+    "name": "Trumpet"
+  },
+  "57": {
+    "class": "brass",
+    "name": "Trombone"
+  },
+  "58": {
+    "class": "brass",
+    "name": "Tuba"
+  },
+  "59": {
+    "class": "brass",
+    "name": "Muted Trumpet"
+  },
+  "6": {
+    "class": "plucked_keyboard",
+    "name": "Harpsichord"
+  },
+  "60": {
+    "class": "brass",
+    "name": "French Horn"
+  },
+  "61": {
+    "class": "brass",
+    "name": "Brass Section"
+  },
+  "62": {
+    "class": "brass",
+    "name": "Synth Brass 1"
+  },
+  "63": {
+    "class": "brass",
+    "name": "Synth Brass 2"
+  },
+  "64": {
+    "class": "sax",
+    "name": "Soprano Sax"
+  },
+  "65": {
+    "class": "sax",
+    "name": "Alto Sax"
+  },
+  "66": {
+    "class": "sax",
+    "name": "Tenor Sax"
+  },
+  "67": {
+    "class": "sax",
+    "name": "Baritone Sax"
+  },
+  "68": {
+    "class": "orchestral_woodwind",
+    "name": "Oboe"
+  },
+  "69": {
+    "class": "orchestral_woodwind",
+    "name": "English Horn"
+  },
+  "7": {
+    "class": "plucked_keyboard",
+    "name": "Clavinet"
+  },
+  "70": {
+    "class": "orchestral_woodwind",
+    "name": "Bassoon"
+  },
+  "71": {
+    "class": "orchestral_woodwind",
+    "name": "Clarinet"
+  },
+  "72": {
+    "class": "flute_pipe",
+    "name": "Piccolo"
+  },
+  "73": {
+    "class": "flute_pipe",
+    "name": "Flute"
+  },
+  "74": {
+    "class": "flute_pipe",
+    "name": "Recorder"
+  },
+  "75": {
+    "class": "flute_pipe",
+    "name": "Pan Flute"
+  },
+  "76": {
+    "class": "flute_pipe",
+    "name": "Blown bottle"
+  },
+  "77": {
+    "class": "flute_pipe",
+    "name": "Shakuhachi"
+  },
+  "78": {
+    "class": "flute_pipe",
+    "name": "Whistle"
+  },
+  "79": {
+    "class": "flute_pipe",
+    "name": "Ocarina"
+  },
+  "8": {
+    "class": "chromatic_percussion",
+    "name": "Celesta"
+  },
+  "80": {
+    "class": "synth_lead",
+    "name": "Lead 1 (square)"
+  },
+  "81": {
+    "class": "synth_lead",
+    "name": "Lead 2 (sawtooth)"
+  },
+  "82": {
+    "class": "synth_lead",
+    "name": "Lead 3 (calliope)"
+  },
+  "83": {
+    "class": "synth_lead",
+    "name": "Lead 4 chiff"
+  },
+  "84": {
+    "class": "synth_lead",
+    "name": "Lead 5 (charang)"
+  },
+  "85": {
+    "class": "synth_lead",
+    "name": "Lead 6 (voice)"
+  },
+  "86": {
+    "class": "synth_lead",
+    "name": "Lead 7 (fifths)"
+  },
+  "87": {
+    "class": "synth_lead",
+    "name": "Lead 8 (bass + lead)"
+  },
+  "88": {
+    "class": "synth_pad",
+    "name": "Pad 1 (new age)"
+  },
+  "89": {
+    "class": "synth_pad",
+    "name": "Pad 2 (warm)"
+  },
+  "9": {
+    "class": "chromatic_percussion",
+    "name": "Glockenspiel"
+  },
+  "90": {
+    "class": "synth_pad",
+    "name": "Pad 3 (polysynth)"
+  },
+  "91": {
+    "class": "synth_pad",
+    "name": "Pad 4 (choir)"
+  },
+  "92": {
+    "class": "synth_pad",
+    "name": "Pad 5 (bowed)"
+  },
+  "93": {
+    "class": "synth_pad",
+    "name": "Pad 6 (metallic)"
+  },
+  "94": {
+    "class": "synth_pad",
+    "name": "Pad 7 (halo)"
+  },
+  "95": {
+    "class": "synth_pad",
+    "name": "Pad 8 (sweep)"
+  },
+  "96": {
+    "class": "synth_fx",
+    "name": "FX 1 (rain)"
+  },
+  "97": {
+    "class": "synth_fx",
+    "name": "FX 2 (soundtrack)"
+  },
+  "98": {
+    "class": "synth_fx",
+    "name": "FX 3 (crystal)"
+  },
+  "99": {
+    "class": "synth_fx",
+    "name": "FX 4 (atmosphere)"
+  }
+}

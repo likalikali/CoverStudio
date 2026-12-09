@@ -20,6 +20,7 @@ SheetSage の拍と小節の頭に置き換え、メロディは tsumugi のメ�
 from __future__ import annotations
 
 from pathlib import Path
+import json
 
 import numpy as np
 
@@ -42,6 +43,22 @@ INSTRUMENTS = (
     "synth_pad", "timpani", "melody", "vocal_harmony", "wind_chimes", "other",
 )  # fmt: skip
 INSTRUMENT_ID = {name: i for i, name in enumerate(INSTRUMENTS)}
+_GM_CLASSES = json.loads(Path(__file__).with_name("gm_classes.json").read_text(encoding="utf-8"))
+
+
+def source_instrument_id(name: str, program: int, is_drum: bool) -> int:
+    """Keep vocal roles and legacy labels; recognize upstream GM patch names."""
+    if is_drum:
+        return INSTRUMENT_ID["drums"]
+    name = name.strip()
+    if name in INSTRUMENT_ID:
+        return INSTRUMENT_ID[name]
+    # Only known GM names get the program fallback. Arbitrary/merged tracks
+    # retain their existing 'other' semantics.
+    gm = _GM_CLASSES.get(str(program))
+    if gm and name == gm["name"]:
+        return INSTRUMENT_ID.get(gm["class"], INSTRUMENT_ID["other"])
+    return INSTRUMENT_ID["other"]
 DRUM_ID = INSTRUMENT_ID["drums"]
 # SheetSage2-Refined のメロディの楽器 ID。tsumugi の楽器の後ろに置き、埋め込みも表の最後に足す (SourceVocab) ので、
 # これを使わない以前の原曲の行とチェックポイントはそのまま読める
@@ -135,7 +152,7 @@ def load_source(path: str | Path, frame_rate: int) -> tuple[np.ndarray, int]:
     end = 0.0
     for track in score.tracks:
         name = track.name.strip()
-        instrument = DRUM_ID if track.is_drum else INSTRUMENT_ID.get(name, INSTRUMENT_ID["other"])
+        instrument = source_instrument_id(name, int(track.program), track.is_drum)
         for n in track.notes:
             onset = int(round(n.time * frame_rate))
             duration = max(1, int(round(n.duration * frame_rate)))
