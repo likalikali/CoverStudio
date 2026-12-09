@@ -7,6 +7,7 @@ import pytest
 
 from cover_studio.midi_repair import midi_duration_seconds
 from cover_studio.midi_splice import (
+    auto_splice_missing_head,
     splice_head_from_source,
     take_splice_backup,
     undo_splice,
@@ -244,3 +245,40 @@ def test_splice_on_a_real_take_keeps_every_note(tmp_path):
     before_set = {(round(n[0], 2), round(n[1], 2), n[2]) for n in view["notes"]}
     after_set = {(round(n[0], 2), round(n[1], 2), n[2]) for n in merged["notes"]}
     assert before_set <= after_set
+
+
+def test_auto_splice_fills_skipped_intro_and_allows_undo(tmp_path):
+    src = tmp_path / "source.mid"
+    take = tmp_path / "cover.mid"
+    make_source(src)
+    make_take(take)  # starts at 2.0s while source starts at 0.0s
+
+    result = auto_splice_missing_head(take, src)
+    assert result is not None
+    assert result["auto"] is True
+    assert result["added"] == 4
+    assert result["notes"] == 6
+    assert take_splice_backup(take)
+
+    # Calling splice a second time when head is already full returns added=0
+    # and MUST NOT overwrite the original undo backup.
+    second = splice_head_from_source(take, src, 2.0)
+    assert second["added"] == 0
+    assert second["notes"] == 6
+    restored = undo_splice(take)
+    assert restored["notes"] == 2
+
+
+def test_auto_splice_ignores_take_that_starts_on_time(tmp_path):
+    src = tmp_path / "source.mid"
+    take = tmp_path / "cover.mid"
+    make_source(src)
+    # Take starts at 0.2s (gap < 1.0s) -> must NOT auto-splice.
+    meta = build_track([(0, mido.MetaMessage("set_tempo", tempo=500_000, time=0))])
+    play = build_track([on(0, 62, int(0.2 * TPS)), off(0, 62, 2 * TPS)])
+    mid = mido.MidiFile(type=1, ticks_per_beat=TPB)
+    mid.tracks.extend([meta, play])
+    mid.save(str(take))
+
+    assert auto_splice_missing_head(take, src) is None
+    assert not take_splice_backup(take)

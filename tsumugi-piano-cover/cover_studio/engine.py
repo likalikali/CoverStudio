@@ -779,7 +779,34 @@ class Engine:
             (d / "patches.json").write_text(json.dumps(cover.patches), encoding="utf-8")
             final_duration = events_end_frame(cover.events) / frame_rate if len(cover.events) else 0.0
             final_notes = notes
+            auto_splice = None
             auto_trim = None
+            auto_pedal = None
+
+            # 1. Conservative auto head-splice when the model skips the opening bar(s).
+            if params.seconds is None and keep is None and project.has_source:
+                try:
+                    from .midi_splice import auto_splice_missing_head
+
+                    spliced = auto_splice_missing_head(midi_path, project.source_path)
+                    if spliced is not None:
+                        final_duration = spliced["duration"]
+                        final_notes = spliced["notes"]
+                        auto_splice = {
+                            "cut": spliced["cut"],
+                            "added": spliced["added"],
+                            "removed": spliced["removed"],
+                            "created": now(),
+                            "auto": True,
+                        }
+                        log(
+                            f"自动从原曲补齐开头缺失的 {spliced['added']} 个音"
+                            f"（至 {spliced['cut']:.2f}s，可在右侧一键撤销）"
+                        )
+                except Exception:
+                    log("开头缺失自动检查失败，保留原始生成结果")
+
+            # 2. Conservative auto tail-trim for stray notes generated past source end.
             if params.seconds is None and project.has_source:
                 try:
                     from .midi_trim import trim_trailing_hallucinations
@@ -800,12 +827,43 @@ class Engine:
                         )
                 except Exception:
                     log("结尾多余尾音自动检查失败，保留原始生成结果")
+
+            # 3. Auto missing-pedal repair for dry staccato dropout stretches (leaves notes & existing pedal untouched).
+            try:
+                from .midi_pedal import repair_missing_pedal
+
+                repaired = repair_missing_pedal(
+                    midi_path,
+                    source_path=project.source_path if project.has_source else None,
+                    sheetsage_path=project.dir / "sheetsage.json",
+                )
+                final_duration = repaired["duration"]
+                final_notes = repaired["notes"]
+                auto_pedal = {
+                    "gaps_fixed": repaired["gaps_fixed"],
+                    "added_events": repaired["added_events"],
+                    "coverage_before": repaired["coverage_before"],
+                    "coverage_after": repaired["coverage_after"],
+                    "created": now(),
+                    "auto": True,
+                }
+                log(
+                    f"自动补齐 {repaired['gaps_fixed']} 处缺失延音踏板"
+                    f"（覆盖率 {repaired['coverage_before']:.0f}% → {repaired['coverage_after']:.0f}%，可在右侧一键撤销）"
+                )
+            except ValueError:
+                pass
+            except Exception:
+                log("缺失延音踏板自动检查失败，保留原始踏板")
+
             project.update_take(
                 take_id,
                 state="done",
                 duration=final_duration,
                 notes=final_notes,
+                splice=auto_splice,
                 trim=auto_trim,
+                pedal=auto_pedal,
                 # どの原曲から作ったかと、メタデータを入れ終えた印 (古いテイクを後から直すときに使う)
                 source_created=source_created,
                 source_beats=source_beats,

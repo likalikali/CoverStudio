@@ -221,6 +221,14 @@ def splice_head_from_source(take_path: str | Path, source_path: str | Path, seco
         for message in track
         if message.type == "note_on" and message.velocity > 0
     )
+    if added == 0:
+        return {
+            "cut": round(effective_seconds, 3),
+            "added": 0,
+            "removed": 0,
+            "notes": original_notes,
+            "duration": round(take_duration, 3),
+        }
     head_track = _rebuild_track(mapped)
     take_midi.tracks = [*take_midi.tracks, head_track]
 
@@ -273,3 +281,54 @@ def undo_splice(path: str | Path) -> dict:
         raise FileNotFoundError("元に戻せる頭の補完がありません")
     os.replace(backup, path)
     return take_midi_stats(path)
+
+
+def _non_drum_note_onsets_seconds(midi: mido.MidiFile, *, skip_drums: bool = False) -> list[float]:
+    segments, tpb = _tempo_map(midi)
+    onsets: list[float] = []
+    for track in midi.tracks:
+        for tick, _order, message in _absolute(track):
+            if message.type == "note_on" and message.velocity > 0:
+                if skip_drums and getattr(message, "channel", None) == DRUM_CHANNEL:
+                    continue
+                onsets.append(_tick_to_seconds(segments, tpb, tick))
+    onsets.sort()
+    return onsets
+
+
+def auto_splice_missing_head(
+    take_path: str | Path,
+    source_path: str | Path,
+    *,
+    min_gap_seconds: float = 1.0,
+    min_source_notes: int = 2,
+) -> dict | None:
+    """Automatically fill a skipped opening intro when the cover starts well after the source.
+
+    Conservative guard: triggers only when the take's first note starts at least
+    ``min_gap_seconds`` after the source MIDI's first non-drum note AND the source
+    has at least ``min_source_notes`` non-drum notes before the take begins.
+    Writes the standard one-level backup so the user can undo in one click.
+    """
+    take_path = Path(take_path)
+    source_path = Path(source_path)
+    if not take_path.is_file() or not source_path.is_file():
+        return None
+
+    take_onsets = _non_drum_note_onsets_seconds(mido.MidiFile(str(take_path)), skip_drums=False)
+    src_onsets = _non_drum_note_onsets_seconds(mido.MidiFile(str(source_path)), skip_drums=True)
+    if not take_onsets or not src_onsets:
+        return None
+
+    take_first = take_onsets[0]
+    src_first = src_onsets[0]
+    if take_first - src_first < min_gap_seconds:
+        return None
+    head_count = sum(1 for t in src_onsets if t < take_first - 0.10)
+    if head_count < min_source_notes:
+        return None
+
+    result = splice_head_from_source(take_path, source_path, take_first)
+    if result["added"] <= 0:
+        return None
+    return {**result, "auto": True}
