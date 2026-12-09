@@ -31,13 +31,14 @@ from pydantic import BaseModel, Field
 from .engine import Engine
 from .jobs import Job, LiveTranscription, Runner
 from .project import Project, now, projects, safe_name
+from .soundfont import SoundFontService
 from .styles import StyleStore
 from .web import STATIC_DIR
 
 log = logging.getLogger(__name__)
 
 # API を変えたら上げる。画面 (web/src/api.ts の API_VERSION) と違えば、画面がサーバの起動し直しを促す
-API_VERSION = 6
+API_VERSION = 7
 AUDIO_EXTS = (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac")
 MIDI_EXTS = (".mid", ".midi")
 # 画面の設定の既定値 (CoverParams の既定値のうち、Cover Studio だけで変えるもの)。拍のトークンのモデル (b4 / 5a) を
@@ -102,6 +103,23 @@ class SpliceIn(BaseModel):
     seconds: float = Field(gt=0)
 
 
+class SoundFontSelectIn(BaseModel):
+    mode: str
+    path: str | None = None
+    bank: int | None = None
+    preset: int | None = None
+    gain: float | None = Field(default=None, ge=0.1, le=2.0)
+    reverb: bool | None = None
+
+
+class SoundFontFolderIn(BaseModel):
+    path: str
+
+
+class SoundFontBrowseIn(BaseModel):
+    kind: str = "file"
+
+
 def create_app(root: str | Path, engine: Engine) -> FastAPI:
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -109,6 +127,7 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
         p.recover()
     styles = StyleStore(root)
     styles.recover()
+    soundfonts = SoundFontService(root)
 
     def open_project(pid: str) -> Project:
         d = root / pid
@@ -211,10 +230,12 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
     async def lifespan(app: FastAPI):
         yield
         runner.close()
+        soundfonts.close()
 
     app = FastAPI(title="Cover Studio", lifespan=lifespan)
     app.state.runner = runner
     app.state.engine = engine
+    app.state.soundfonts = soundfonts
 
     def detail(p: Project) -> dict:
         data = p.data
@@ -300,6 +321,34 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             raise HTTPException(409, "実行中のジョブがあります")
         engine.unload()
         return engine.describe()
+
+    # ------------------------------------------------------------ SoundFont (音色库)
+    @app.get("/api/soundfonts")
+    def get_soundfonts():
+        return soundfonts.describe()
+
+    @app.post("/api/soundfonts/select")
+    def select_soundfont(body: SoundFontSelectIn):
+        return soundfonts.select(
+            mode=body.mode,
+            path=body.path,
+            bank=body.bank,
+            preset=body.preset,
+            gain=body.gain,
+            reverb=body.reverb,
+        )
+
+    @app.post("/api/soundfonts/folders")
+    def add_soundfont_folder(body: SoundFontFolderIn):
+        return soundfonts.add_folder(body.path)
+
+    @app.delete("/api/soundfonts/folders")
+    def remove_soundfont_folder(path: str):
+        return soundfonts.remove_folder(path)
+
+    @app.post("/api/soundfonts/browse")
+    def browse_soundfont(body: SoundFontBrowseIn):
+        return {"path": soundfonts.browse_local(body.kind)}
 
     # ------------------------------------------------------------ プロジェクト
     @app.get("/api/projects")
@@ -405,6 +454,14 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
         if not p.has_source:
             raise HTTPException(404, "原曲の MIDI はまだありません")
         return source_view(p.source_path)
+
+    @app.get("/api/projects/{pid}/source/render.wav")
+    def render_source_wav(pid: str):
+        p = open_project(pid)
+        if not p.has_source:
+            raise HTTPException(404, "原曲の MIDI はまだありません")
+        wav_path = soundfonts.render_midi_to_wav(p.source_path, is_source=True)
+        return FileResponse(wav_path, media_type="audio/wav", headers={"Cache-Control": "no-cache"})
 
     # ------------------------------------------------------------ テイク
     @app.post("/api/projects/{pid}/takes")
@@ -676,6 +733,21 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             raise HTTPException(404, "まだ生成していません")
         validate_take_midi(p, take, path)
         return cover_view(path)
+
+    @app.get("/api/projects/{pid}/takes/{tid}/render.wav")
+    def render_take_wav(pid: str, tid: str, download: bool = False):
+        p = open_project(pid)
+        take = find_take(p, tid)
+        path = p.take_midi(tid)
+        if not path.is_file():
+            raise HTTPException(404, "まだ生成していません")
+        validate_take_midi(p, take, path)
+        wav_path = soundfonts.render_midi_to_wav(path, is_source=False)
+        headers = {"Cache-Control": "no-cache"}
+        if download:
+            name = f"{safe_name(p.data['title'])}_{take['name'] or tid}.wav"
+            headers["Content-Disposition"] = _attachment(name)
+        return FileResponse(wav_path, media_type="audio/wav", headers=headers)
 
     # ------------------------------------------------------------ 好み
     def style_view(style: dict) -> dict:

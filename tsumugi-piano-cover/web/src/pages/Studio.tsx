@@ -68,6 +68,12 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
     queryFn: () => api.project(pid),
     refetchInterval: (q) => (q.state.data?.busy ? 1000 : false),
   });
+  const soundfontQuery = useQuery({
+    queryKey: ["soundfonts"],
+    queryFn: api.soundfonts,
+    staleTime: 30_000,
+  });
+  const soundfont = soundfontQuery.data ?? null;
   const data = project.data;
   const sourceView = useQuery({
     queryKey: ["source-view", pid, data?.source?.created],
@@ -140,6 +146,42 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
     }
   }, [takeView.data, takeView.isFetching, selectedTake?.id, selectedTake?.state, sourcePlaybackNotes, player]);
 
+  const takeMidiVersion = selectedTake
+    ? [
+        selectedTake.trim?.created ?? "",
+        selectedTake.splice?.created ?? "",
+        selectedTake.notes ?? "",
+        selectedTake.duration ?? "",
+      ].join("-")
+    : "";
+
+  useEffect(() => {
+    if (soundfont?.mode === "soundfont" && soundfont.path) {
+      const label = soundfont.name ?? t.soundfont;
+      if (selectedTake?.state === "done") {
+        void player.setCoverAudio(urls.takeRenderWav(pid, selectedTake.id, soundfont.version, takeMidiVersion), label);
+      } else if (data?.source) {
+        void player.setCoverAudio(urls.sourceRenderWav(pid, soundfont.version, data.source.created), label);
+      } else {
+        void player.setCoverAudio(null, null);
+      }
+    } else {
+      void player.setCoverAudio(null, null);
+    }
+  }, [
+    pid,
+    soundfont?.mode,
+    soundfont?.path,
+    soundfont?.name,
+    soundfont?.version,
+    selectedTake?.id,
+    selectedTake?.state,
+    takeMidiVersion,
+    data?.source?.created,
+    player,
+    t.soundfont,
+  ]);
+
   useEffect(() => {
     void player.setOriginal(data?.audio ? urls.audio(pid) : null);
   }, [pid, data?.audio, player]);
@@ -153,6 +195,7 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
     () => () => {
       player.pause();
       player.setNotes([]);
+      void player.setCoverAudio(null, null);
       player.setLoop(null);
       player.seek(0);
       void player.setOriginal(null);
@@ -227,6 +270,7 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
   keys.current = { doneTakes, selectedTake };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector(".modal-backdrop")) return;
       const target = e.target as HTMLElement;
       if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) && (target as HTMLInputElement).type !== "range")
         return;
@@ -491,8 +535,34 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
               }
               onWav={() =>
                 run(async () => {
+                  const filename = `${data.title}_${takeLabel(selectedTake, t)}.wav`;
+                  if (soundfont?.mode === "soundfont" && soundfont.path) {
+                    const res = await fetch(
+                      urls.takeRenderWav(pid, selectedTake.id, soundfont.version, takeMidiVersion, true),
+                    );
+                    if (!res.ok) {
+                      let msg = `${res.status} ${res.statusText}`;
+                      try {
+                        const body = await res.json();
+                        if (typeof body.detail === "string") msg = body.detail;
+                      } catch {
+                        // ignore
+                      }
+                      throw new Error(msg);
+                    }
+                    const blob = await res.blob();
+                    const blobUrl = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = blobUrl;
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+                    return;
+                  }
                   const view = takeView.data ?? (await api.takeView(pid, selectedTake.id));
-                  await downloadCoverWav(view.notes, `${data.title}_${takeLabel(selectedTake, t)}.wav`);
+                  await downloadCoverWav(view.notes, filename);
                 })
               }
               onDelete={() => deleteTake(selectedTake)}
@@ -534,6 +604,8 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
                   ? t.original
                   : t.chooseTake
         }
+        soundfont={soundfont}
+        onSoundFontChange={(next) => qc.setQueryData(["soundfonts"], next)}
       />
     </>
   );

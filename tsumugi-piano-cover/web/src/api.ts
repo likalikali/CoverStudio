@@ -30,7 +30,27 @@ export type ModelEntry = {
 };
 
 // cover_studio/app.py の API_VERSION と同じにする (違えばサーバが古い)
-export const API_VERSION = 6;
+export const API_VERSION = 7;
+
+export type SoundFontPreset = { bank: number; preset: number; name: string };
+export type SoundFontFile = { path: string; name: string; size: number; folder: string };
+export type SoundFontState = {
+  available: boolean;
+  error: string | null;
+  mode: "builtin" | "soundfont";
+  path: string | null;
+  name: string | null;
+  bank: number;
+  preset: number;
+  preset_name: string | null;
+  gain: number;
+  reverb: boolean;
+  loaded: boolean;
+  presets: SoundFontPreset[];
+  folders: string[];
+  soundfonts: SoundFontFile[];
+  version: string;
+};
 
 export type Config = {
   models: ModelEntry[];
@@ -265,11 +285,29 @@ export const api = {
   renameStyle: (sid: string, name: string) => request<Style>(`/api/styles/${sid}`, json("PATCH", { name })),
   deleteStyle: (sid: string) => request<void>(`/api/styles/${sid}`, { method: "DELETE" }),
   cancelJob: (jobId: string) => request<unknown>(`/api/jobs/${jobId}`, { method: "DELETE" }),
+  soundfonts: () => request<SoundFontState>("/api/soundfonts"),
+  selectSoundFont: (body: {
+    mode: "builtin" | "soundfont";
+    path?: string | null;
+    bank?: number | null;
+    preset?: number | null;
+    gain?: number | null;
+    reverb?: boolean | null;
+  }) => request<SoundFontState>("/api/soundfonts/select", json("POST", body)),
+  addSoundFontFolder: (path: string) => request<SoundFontState>("/api/soundfonts/folders", json("POST", { path })),
+  removeSoundFontFolder: (path: string) =>
+    request<SoundFontState>(`/api/soundfonts/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
+  browseSoundFont: (kind: "file" | "folder") =>
+    request<{ path: string | null }>("/api/soundfonts/browse", json("POST", { kind })),
 };
 
 export const urls = {
   audio: (pid: string) => `${p(pid)}/audio`,
   sourceMidi: (pid: string) => `${p(pid)}/source.mid`,
+  sourceRenderWav: (pid: string, sfVersion: string, sourceVersion?: string) =>
+    `${p(pid)}/source/render.wav?sf=${encodeURIComponent(sfVersion)}${sourceVersion ? `&v=${encodeURIComponent(sourceVersion)}` : ""}`,
   takeMidi: (pid: string, tid: string) => `${p(pid)}/takes/${tid}/cover.mid`,
+  takeRenderWav: (pid: string, tid: string, sfVersion: string, takeVersion?: string, download = false) =>
+    `${p(pid)}/takes/${tid}/render.wav?sf=${encodeURIComponent(sfVersion)}${takeVersion ? `&v=${encodeURIComponent(takeVersion)}` : ""}${download ? "&download=1" : ""}`,
   takeScore: (pid: string, tid: string) => `${p(pid)}/takes/${tid}/score.musicxml`,
 };
