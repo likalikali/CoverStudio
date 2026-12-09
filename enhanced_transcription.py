@@ -192,7 +192,7 @@ def install_enhanced():
     if not check_pytorch(python, "增强转录"):
         raise RuntimeError("增强环境 CUDA 自检失败；稳定环境未改变。")
     ready.write_text(f"tsumugi={TSUMUGI_REV}\nsheetsage={SHEETSAGE_REV}\n", encoding="utf-8")
-    print("增强环境安装完成，使用 10_start_enhanced.bat；普通启动仍使用稳定环境。")
+    print("增强环境安装完成，直接运行 start.bat 即可自动启用增强转录。")
 
 
 if __name__ == "__main__":

@@ -57,3 +57,57 @@ def test_find_fluidsynth_executable_honors_env_override(tmp_path, monkeypatch):
     exe.write_bytes(b"stub")
     monkeypatch.setenv("TSUMUGI_FLUIDSYNTH_PATH", str(exe))
     assert installer.find_fluidsynth_executable(search_roots=[]) == exe.resolve()
+
+
+def test_resolve_profile_auto_priority(tmp_path, monkeypatch):
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    monkeypatch.syspath_prepend(str(repo_root))
+    spec_win = importlib.util.spec_from_file_location("windows_cover_studio_test", repo_root / "windows_cover_studio.py")
+    win = importlib.util.module_from_spec(spec_win)
+    spec_win.loader.exec_module(win)
+
+    import enhanced_transcription as et
+
+    stable_dir = tmp_path / "stable"
+    enhanced_dir = tmp_path / "enhanced"
+    enhanced_py = enhanced_dir / ".venv" / "Scripts" / "python.exe"
+    monkeypatch.setattr(win, "TSUMUGI", stable_dir)
+    monkeypatch.setattr(win, "TSUMUGI_PY", stable_dir / "python.exe")
+    monkeypatch.setattr(et, "runtime_paths", lambda: (enhanced_dir, enhanced_py))
+    monkeypatch.setattr(et, "seed_checkpoints", lambda _s, _e: 0)
+
+    # 1. No enhanced runtime -> auto falls back to stable
+    prof, rdir, _rpy, env = win.resolve_profile("auto")
+    assert prof == "stable"
+    assert rdir == stable_dir
+    assert env == {}
+
+    # 2. Enhanced runtime ready, no FluidSynth/GM SF2 -> auto selects vocals
+    enhanced_py.parent.mkdir(parents=True, exist_ok=True)
+    enhanced_py.write_bytes(b"py")
+    (enhanced_dir / ".coverstudio-ready").write_text("ok", encoding="utf-8")
+    monkeypatch.setattr(et, "find_fluidsynth_executable", lambda: None)
+    monkeypatch.setattr(et, "find_gm_soundfont", lambda _d=None: None)
+    prof, rdir, _rpy, env = win.resolve_profile("auto")
+    assert prof == "vocals"
+    assert rdir == enhanced_dir
+    assert env == {}
+
+    # 3. Enhanced runtime + FluidSynth + GM SF2 -> auto selects vocals+defrag
+    fs = tmp_path / "fluidsynth.exe"
+    gm = tmp_path / "MuseScore_General.sf2"
+    fs.write_bytes(b"fs")
+    gm.write_bytes(b"gm")
+    monkeypatch.setattr(et, "find_fluidsynth_executable", lambda: fs)
+    monkeypatch.setattr(et, "find_gm_soundfont", lambda _d=None: gm)
+    prof, rdir, _rpy, env = win.resolve_profile("auto")
+    assert prof == "vocals+defrag"
+    assert env["TSUMUGI_FLUIDSYNTH_PATH"] == str(fs)
+    assert env["TSUMUGI_SOUNDFONT_PATH"] == str(gm)
+
+    # 4. Explicit stable still overrides auto
+    prof, rdir, _rpy, env = win.resolve_profile("stable")
+    assert prof == "stable"
+    assert rdir == stable_dir
