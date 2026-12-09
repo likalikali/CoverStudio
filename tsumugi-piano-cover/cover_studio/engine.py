@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .project import Project, file_identity, file_sha1
+from .project import Project, file_identity, file_sha1, now
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKER = Path(__file__).resolve().parent / "tsumugi_worker.py"
@@ -777,11 +777,35 @@ class Engine:
                 os.replace(tmp_midi, midi_path)
                 metadata_copied = False
             (d / "patches.json").write_text(json.dumps(cover.patches), encoding="utf-8")
+            final_duration = events_end_frame(cover.events) / frame_rate if len(cover.events) else 0.0
+            final_notes = notes
+            auto_trim = None
+            if params.seconds is None and project.has_source:
+                try:
+                    from .midi_trim import trim_trailing_hallucinations
+
+                    trimmed = trim_trailing_hallucinations(midi_path, project.source_path)
+                    if trimmed is not None:
+                        final_duration = trimmed["duration"]
+                        final_notes = trimmed["notes"]
+                        auto_trim = {
+                            "cut": trimmed["cut"],
+                            "removed": trimmed["removed"],
+                            "created": now(),
+                            "auto": True,
+                        }
+                        log(
+                            f"自动清理原曲结束后的 {trimmed['removed']} 个多余尾音"
+                            f"（截断于 {trimmed['cut']:.2f}s，可在右侧一键撤销）"
+                        )
+                except Exception:
+                    log("结尾多余尾音自动检查失败，保留原始生成结果")
             project.update_take(
                 take_id,
                 state="done",
-                duration=events_end_frame(cover.events) / frame_rate if len(cover.events) else 0.0,
-                notes=notes,
+                duration=final_duration,
+                notes=final_notes,
+                trim=auto_trim,
                 # どの原曲から作ったかと、メタデータを入れ終えた印 (古いテイクを後から直すときに使う)
                 source_created=source_created,
                 source_beats=source_beats,

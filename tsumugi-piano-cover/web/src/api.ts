@@ -30,7 +30,7 @@ export type ModelEntry = {
 };
 
 // cover_studio/app.py の API_VERSION と同じにする (違えばサーバが古い)
-export const API_VERSION = 8;
+export const API_VERSION = 9;
 
 export type SoundFontPreset = { bank: number; preset: number; name: string };
 export type SoundFontFile = { path: string; name: string; size: number; folder: string };
@@ -314,6 +314,24 @@ export const api = {
     request<SoundFontState>(`/api/soundfonts/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
   browseSoundFont: (kind: "file" | "folder") =>
     request<{ path: string | null }>("/api/soundfonts/browse", json("POST", { kind })),
+  wavToMp3: async (wav: Blob): Promise<Blob> => {
+    const res = await fetch("/api/audio/mp3", {
+      method: "POST",
+      headers: { "Content-Type": "audio/wav" },
+      body: wav,
+    });
+    if (!res.ok) {
+      let message = `${res.status} ${res.statusText}`;
+      try {
+        const body = await res.json();
+        if (typeof body.detail === "string") message = body.detail;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(res.status, message);
+    }
+    return await res.blob();
+  },
 };
 
 export const urls = {
@@ -324,5 +342,7 @@ export const urls = {
   takeMidi: (pid: string, tid: string) => `${p(pid)}/takes/${tid}/cover.mid`,
   takeRenderWav: (pid: string, tid: string, sfVersion: string, takeVersion?: string, download = false) =>
     `${p(pid)}/takes/${tid}/render.wav?sf=${encodeURIComponent(sfVersion)}${takeVersion ? `&v=${encodeURIComponent(takeVersion)}` : ""}${download ? "&download=1" : ""}`,
+  takeRenderMp3: (pid: string, tid: string, sfVersion: string, takeVersion?: string, download = false) =>
+    `${p(pid)}/takes/${tid}/render.mp3?sf=${encodeURIComponent(sfVersion)}${takeVersion ? `&v=${encodeURIComponent(takeVersion)}` : ""}${download ? "&download=1" : ""}`,
   takeScore: (pid: string, tid: string) => `${p(pid)}/takes/${tid}/score.musicxml`,
 };

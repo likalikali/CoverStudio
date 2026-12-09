@@ -6,13 +6,14 @@ from pathlib import Path
 import mido
 import numpy as np
 import pytest
-import soundfile as sf
-from fastapi.testclient import TestClient
+
+sf = pytest.importorskip("soundfile")
+TestClient = pytest.importorskip("fastapi.testclient").TestClient
 
 from cover_studio.app import create_app
 from cover_studio.engine import Engine
 from cover_studio.project import Project
-from cover_studio.soundfont import SAMPLE_RATE, SoundFontService
+from cover_studio.soundfont import SAMPLE_RATE, SoundFontService, convert_wav_bytes_to_mp3, find_ffmpeg_executable
 
 SOUNDFONTS_DIR = Path(r"D:\030200_MuiscProject\SoundFonts")
 SMALL_SF2 = SOUNDFONTS_DIR / "Marimba_only_FromTimbres.sf2"
@@ -125,6 +126,24 @@ def test_soundfont_select_render_cache_and_api(tmp_path: Path):
         assert r_dl.status_code == 200
         assert "attachment;" in r_dl.headers.get("content-disposition", "")
 
+        # Render cover take MP3 (when ffmpeg is available)
+        if find_ffmpeg_executable():
+            r_mp3 = client.get(f"/api/projects/{p.id}/takes/{tid}/render.mp3?download=1")
+            assert r_mp3.status_code == 200
+            assert r_mp3.headers["content-type"].startswith("audio/mpeg")
+            assert "attachment;" in r_mp3.headers.get("content-disposition", "")
+            assert r_mp3.content[:3] == b"ID3" or (len(r_mp3.content) > 1000 and r_mp3.content[0] == 0xFF)
+
+            # Built-in synth WAV -> MP3 endpoint
+            r_conv = client.post("/api/audio/mp3", content=r.content, headers={"Content-Type": "audio/wav"})
+            assert r_conv.status_code == 200
+            assert r_conv.headers["content-type"].startswith("audio/mpeg")
+            assert len(r_conv.content) > 1000
+
+            # Invalid WAV body -> 400
+            r_bad = client.post("/api/audio/mp3", content=b"not a wav file", headers={"Content-Type": "audio/wav"})
+            assert r_bad.status_code == 400
+
         # Render source MIDI (filters drums safely)
         r_src = client.get(f"/api/projects/{p.id}/source/render.wav")
         assert r_src.status_code == 200
@@ -167,3 +186,17 @@ def test_best_piano_sf2_render(tmp_path: Path):
         assert float(np.max(np.abs(data))) > 0.02
     finally:
         svc.close()
+
+
+@pytest.mark.skipif(not find_ffmpeg_executable(), reason="FFmpeg not present")
+def test_convert_wav_bytes_to_mp3_roundtrip():
+    t = np.linspace(0, 0.5, SAMPLE_RATE // 2, endpoint=False, dtype=np.float32)
+    tone = 0.25 * np.sin(2.0 * np.pi * 440.0 * t)
+    stereo = np.stack([tone, tone], axis=1)
+    buf = io.BytesIO()
+    sf.write(buf, stereo, SAMPLE_RATE, subtype="PCM_16", format="WAV")
+    mp3_bytes = convert_wav_bytes_to_mp3(buf.getvalue())
+    assert len(mp3_bytes) > 1000
+    assert mp3_bytes[:3] == b"ID3" or mp3_bytes[0] == 0xFF
+    with pytest.raises(ValueError):
+        convert_wav_bytes_to_mp3(b"invalid")
