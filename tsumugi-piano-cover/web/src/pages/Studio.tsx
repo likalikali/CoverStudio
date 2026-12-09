@@ -150,6 +150,7 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
     ? [
         selectedTake.trim?.created ?? "",
         selectedTake.splice?.created ?? "",
+        selectedTake.pedal?.created ?? "",
         selectedTake.notes ?? "",
         selectedTake.duration ?? "",
       ].join("-")
@@ -530,6 +531,18 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
               onUndoSplice={() =>
                 run(async () => {
                   refresh(await api.undoSplice(pid, selectedTake.id));
+                  await qc.invalidateQueries({ queryKey: ["take-view", pid, selectedTake.id] });
+                })
+              }
+              onRepairPedal={() =>
+                run(async () => {
+                  refresh(await api.repairPedal(pid, selectedTake.id));
+                  await qc.invalidateQueries({ queryKey: ["take-view", pid, selectedTake.id] });
+                })
+              }
+              onUndoPedal={() =>
+                run(async () => {
+                  refresh(await api.undoPedal(pid, selectedTake.id));
                   await qc.invalidateQueries({ queryKey: ["take-view", pid, selectedTake.id] });
                 })
               }

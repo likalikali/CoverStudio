@@ -30,7 +30,7 @@ export type ModelEntry = {
 };
 
 // cover_studio/app.py の API_VERSION と同じにする (違えばサーバが古い)
-export const API_VERSION = 7;
+export const API_VERSION = 8;
 
 export type SoundFontPreset = { bank: number; preset: number; name: string };
 export type SoundFontFile = { path: string; name: string; size: number; folder: string };
@@ -74,6 +74,15 @@ export type TakeTrim = { cut: number; removed: number; created: string };
 // 後処理で原曲から頭を補った記録 (cover_studio/midi_splice.py)
 export type TakeSplice = { cut: number; added: number; removed: number; created: string };
 
+// 後処理で欠落した延音ペダル (CC64) を補完した記録 (cover_studio/midi_pedal.py)
+export type TakePedal = {
+  gaps_fixed: number;
+  added_events: number;
+  coverage_before: number;
+  coverage_after: number;
+  created: string;
+};
+
 export type TakeScore = {
   state: "queued" | "running" | "done" | "error" | "cancelled";
   error: string | null;
@@ -105,6 +114,7 @@ export type Take = {
   continue_from: ContinueFrom | null;
   trim?: TakeTrim | null;
   splice?: TakeSplice | null;
+  pedal?: TakePedal | null;
   score?: TakeScore | null;
   job?: string;
   progress?: number | null;
@@ -273,6 +283,11 @@ export const api = {
     request<ProjectDetail>(`${p(pid)}/takes/${tid}/splice`, json("POST", { seconds })),
   undoSplice: (pid: string, tid: string) =>
     request<ProjectDetail>(`${p(pid)}/takes/${tid}/splice/undo`, { method: "POST" }),
+  // 漏れた延音ペダル区間を小節・コード変化に合わせて補完する後処理
+  repairPedal: (pid: string, tid: string) =>
+    request<ProjectDetail>(`${p(pid)}/takes/${tid}/pedal`, { method: "POST" }),
+  undoPedal: (pid: string, tid: string) =>
+    request<ProjectDetail>(`${p(pid)}/takes/${tid}/pedal/undo`, { method: "POST" }),
   score: (pid: string, tid: string, model: string | null) =>
     request<ProjectDetail>(`${p(pid)}/takes/${tid}/score`, json("POST", { model })),
   scoreXml: async (pid: string, tid: string) => {

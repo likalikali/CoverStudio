@@ -147,6 +147,9 @@ type DetailProps = {
   // 選んだ秒より前を原曲で埋める (midi_splice.py)
   onSplice: (seconds: number) => Promise<void>;
   onUndoSplice: () => void;
+  // 欠落した延音ペダル区間を補完する (midi_pedal.py)
+  onRepairPedal: () => Promise<void>;
+  onUndoPedal: () => void;
   onWav: () => Promise<void>;
   onDelete: () => void;
   // 楽譜化 (原曲の音源のないプロジェクトでは scoreBlocked に理由を入れる)
@@ -304,6 +307,16 @@ export function TakeDetail(props: DetailProps) {
         >
           <Icon name="layers" size={16} /> {t.spliceHere}
         </button>
+        <button
+          className="btn"
+          disabled={!done}
+          onClick={() => {
+            if (confirm(t.confirmRepairPedal)) void props.onRepairPedal();
+          }}
+          title={t.repairPedalHelp}
+        >
+          <Icon name="pedal" size={16} /> {t.repairPedal}
+        </button>
         <a className={`btn ${done ? "" : "disabled"}`} href={done ? props.midiUrl : undefined} download>
           <Icon name="download" size={16} /> MIDI
         </a>
@@ -327,8 +340,18 @@ export function TakeDetail(props: DetailProps) {
         </button>
       </div>
 
-      {(take.trim || take.splice) && (
+      {(take.trim || take.splice || take.pedal) && (
         <div className="trim-note small">
+          {take.pedal && (
+            <>
+              <span className="muted">
+                {t.pedalInfo(take.pedal.gaps_fixed, take.pedal.coverage_before, take.pedal.coverage_after)}
+              </span>
+              <button className="link" onClick={props.onUndoPedal} title={t.undoPedalHelp}>
+                {t.undoPedal}
+              </button>
+            </>
+          )}
           {take.splice && (
             <>
               <span className="muted">{t.spliceInfo(formatTime(take.splice.cut), take.splice.added)}</span>
