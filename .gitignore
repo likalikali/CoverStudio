@@ -74,3 +74,6 @@ node_modules/
 
 # Playwright MCP test artifacts
 .playwright-mcp/
+
+# Antigravity local migration / session metadata
+.antigravity/
