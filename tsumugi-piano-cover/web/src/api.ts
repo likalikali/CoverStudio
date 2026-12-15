@@ -30,7 +30,7 @@ export type ModelEntry = {
 };
 
 // cover_studio/app.py の API_VERSION と同じにする (違えばサーバが古い)
-export const API_VERSION = 9;
+export const API_VERSION = 12;
 
 export type SoundFontPreset = { bank: number; preset: number; name: string };
 export type SoundFontFile = { path: string; name: string; size: number; folder: string };
@@ -59,6 +59,7 @@ export type Config = {
   loaded: string | null;
   device: string;
   tsumugi: boolean;
+  dettato: boolean;
   defaults: Params;
   busy: boolean;
   api_version?: number;
@@ -121,7 +122,9 @@ export type Take = {
   message?: string;
 };
 
+export type Transcriber = "tsumugi" | "dettato";
 export type Transcribe = {
+  backend?: Transcriber;
   state: "queued" | "running" | "done" | "error" | "cancelled";
   error: string | null;
   job?: string;
@@ -134,7 +137,7 @@ export type ProjectDetail = {
   title: string;
   created: string;
   audio: string | null;
-  source: { origin: string; created: string } | null;
+  source: { origin: string; created: string; chords?: number; keys?: number; harmony_pending?: boolean } | null;
   transcribe: Transcribe | null;
   takes: Take[];
   busy: boolean;
@@ -257,7 +260,7 @@ export const api = {
   createProject: (form: FormData) => request<ProjectDetail>("/api/projects", { method: "POST", body: form }),
   renameProject: (pid: string, title: string) => request<ProjectDetail>(p(pid), json("PATCH", { title })),
   deleteProject: (pid: string) => request<void>(p(pid), { method: "DELETE" }),
-  transcribe: (pid: string) => request<ProjectDetail>(`${p(pid)}/transcribe`, { method: "POST" }),
+  transcribe: (pid: string, backend: Transcriber) => request<ProjectDetail>(`${p(pid)}/transcribe?backend=${backend}`, { method: "POST" }),
   transcribeLive: (pid: string, since: number) =>
     request<LiveTranscriptionData>(`${p(pid)}/transcribe/live?since=${since}`),
   uploadSource: (pid: string, file: File) => {

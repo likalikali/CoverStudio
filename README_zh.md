@@ -39,6 +39,8 @@
 ```mermaid
 flowchart LR
     A["原曲音频 / MIDI"] --> B["Tsumugi 多乐器采谱\nBS-RoFormer 六音轨分离 + Neural Semi-CRF\n（可选：人声融合 + 持续音合并）"]
+    A --> G["Dettato · 多轨转录"]
+    G --> C
     B --> C["SheetSage2-Refined\nMERT 节拍、小节线与主旋律分析"]
     C --> D["钢琴翻弹生成模型\nNotaGen 式两阶段自回归 Transformer\n+ Arrangement Planner + pedal_guard"]
     D --> E["可靠性与音乐性后处理\n时间轴校验 / 自动清尾音 /\n手动截断 / 开头补齐 / 缺失踏板修复"]
@@ -82,6 +84,7 @@ flowchart LR
 | --- | --- |
 | `start.bat` | 默认 GPU 启动，按 `auto` 自动选择当前可用最优转录模式（`vocals+defrag` → `vocals` → `stable`） |
 | `start.bat install` | 初始化虚拟环境、CUDA 12.6 PyTorch 与 FFmpeg Shared 动态库 |
+| `start.bat install-dettato` | 安装 Dettato 2.0.1 和四组模型，已配置外部环境时仅验证 |
 | `start.bat install-enhanced` | 安装版本锁定的独立增强转录环境（自动离线复用本地已有模型权重） |
 | `start.bat check` | 环境自检（显卡、CUDA 12.6 张量计算、FFmpeg Shared、FluidSynth、GM 音色库与默认转录模式） |
 | `start.bat --profile stable` | 强制使用基础稳定转录流程 |
@@ -92,7 +95,21 @@ flowchart LR
 
 ---
 
-## 转录模式自动选择规则
+## 选择原曲 MIDI 转录方式
+
+**安装可选的 [Dettato](https://github.com/kobimusic/dettato)**。基础安装完成后运行 `start.bat install-dettato`，然后重启 CoverStudio。安装器固定上游代码和模型版本，校验下载的配置与权重。无需手动复制另一个仓库。
+
+新建歌曲时，单独添加音频后可在「转录方式」里选择 **Tsumugi**（首次默认）或 **Dettato**。浏览器会记住上次提交的转录方式。同时上传 MIDI 会跳过转录。已有音频的歌曲可在标题旁选择「重新转录」，确认后会替换原曲 MIDI，保留已有生成版本。两种方式都使用原来的 SheetSage 节拍处理和第二阶段钢琴生成流程。
+
+依次查找 `DETTATO_DIR` 指定的目录、与 CoverStudio 同级且已就绪的 `Dettato`、项目内的 `.dettato`。外部目录应包含 `.venv` 和 `weights`。安装器只验证外部目录，不会修改它。Dettato 使用本地权重，自动选择设备，`--mode transcribe-cpu` 可指定 CPU。Dettato 转录期间可看日志，完成后显示音符。
+
+### Dettato 与钢琴生成的衔接
+
+- Dettato 负责从音频识别多轨音符和鼓点。CoverStudio 根据 GM 乐器编号转换轨道名称，保留原乐器编号、音高和力度。人声轨中与 SheetSage 确认的主唱同时出现、音高不同且有足够重叠的音符会标为和声。这是声部估计，未进行人声分离。
+- 和弦与调性使用现有 Tsumugi 环境里的独立 MIDI 分析模型，只读取多轨 MIDI 和 SheetSage 拍点。界面显示和弦、调性标记数量。若共享环境缺失，Dettato 仍可转录，界面会提示缺少和弦与调性，恢复环境后下次生成时自动补齐。若模型运行报错或转录被取消，保留之前的原曲 MIDI。
+- 旧版 Dettato 项目在首次重新生成时自动升级，原文件备份在项目目录的 `source.before_dettato_upgrade.mid`。旧翻弹不会被重写。Tsumugi 项目和手动上传的 MIDI 不参与升级。
+
+## Tsumugi 转录模式自动选择规则
 
 `start.bat` 在默认 `auto` 模式下会按本地已就绪能力自动择优：
 

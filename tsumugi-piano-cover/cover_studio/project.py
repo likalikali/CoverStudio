@@ -103,7 +103,7 @@ class Project:
             "created": now(),
             "audio": None,
             "audio_sha1": None,
-            "source": None,  # {"origin": "tsumugi" | "upload", "created": ...}
+            "source": None,  # {"origin": "tsumugi" | "dettato" | "upload", "created": ...}
             "transcribe": None,  # {"state": "queued" | "running" | "done" | "error", "error": ...}
             "next_take": 1,
             "next_batch": 1,
@@ -136,11 +136,11 @@ class Project:
     def has_source(self) -> bool:
         return self.source_path.is_file()
 
-    def set_source(self, midi: Path, origin: str) -> None:
+    def set_source(self, midi: Path, origin: str, *, metadata: dict | None = None) -> None:
         tmp = self.source_path.with_suffix(".mid.tmp")
         shutil.copy2(midi, tmp)
         tmp.replace(self.source_path)
-        self.update(source={"origin": origin, "created": now()})
+        self.update(source={**(metadata or {}), "origin": origin, "created": now()})
 
     # ------------------------------------------------------------ テイク
     @property

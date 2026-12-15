@@ -39,6 +39,8 @@
 ```mermaid
 flowchart LR
     A["原曲オーディオ / MIDI"] --> B["Tsumugi 多楽器採譜\nBS-RoFormer 6 ステム分離 + Neural Semi-CRF\n（任意：ボーカル融合 + 持続音マージ）"]
+    A --> G["Dettato · マルチトラック採譜"]
+    G --> C
     B --> C["SheetSage2-Refined\nMERT による拍・小節線・メロディ解析"]
     C --> D["ピアノカバー生成モデル\nNotaGen 型 2 段階自己回帰 Transformer\n+ Arrangement Planner + pedal_guard"]
     D --> E["信頼性・演奏性後処理\nタイムライン検証 / 末尾余剰音自動トリム /\n切り捨て / 頭補完 / 欠落ペダル補完"]
@@ -82,6 +84,7 @@ flowchart LR
 | --- | --- |
 | `start.bat` | GPU モードで起動。導入状況に応じて採譜プロファイルを `auto` 自動選択（`vocals+defrag` → `vocals` → `stable`） |
 | `start.bat install` | 仮想環境、PyTorch CUDA 12.6、FFmpeg Shared DLL を一括セットアップ |
+| `start.bat install-dettato` | Dettato 2.0.1 と 4 モデルを導入。既存の外部環境は検証のみ |
 | `start.bat install-enhanced` | バージョン固定の分離型拡張 Tsumugi 環境をインストール（既存チェックポイントをオフライン再利用） |
 | `start.bat check` | 環境診断（GPU、CUDA 12.6 演算テスト、FFmpeg Shared、FluidSynth、GM SoundFont、自動選択プロファイル） |
 | `start.bat --profile stable` | 標準の安定版採譜パイプラインを明示指定 |
@@ -91,6 +94,12 @@ flowchart LR
 | `start.bat --batch 2` | 採譜ウィンドウのバッチサイズを設定・保存（`1`–`4`、6 GB VRAM の既定値は安全な `1`） |
 
 ---
+
+## Dettato による採譜
+
+基本環境の導入後に `start.bat install-dettato` を実行し、CoverStudio を再起動します。バージョンを固定した [Dettato](https://github.com/kobimusic/dettato) と 4 モデルを Git 管理外の `.dettato` に導入し、ダウンロードした重みを検証します。既存の環境を使う場合は `.venv` と `weights` があるフォルダーを `DETTATO_DIR` に指定するか、CoverStudio と同じ階層に `Dettato` として置きます。外部環境は変更しません。
+
+曲の追加・再採譜時に **Dettato** を選べます。選択はブラウザーに保存され、MIDI を同時に渡すと採譜を省略します。SheetSage の拍と歌唱旋律を使って声部を推定し、Tsumugi 環境の共通 MIDI モデルでコードと調を補います。環境がない場合は画面に表示し、復旧後の生成時に補完します。旧 Dettato プロジェクトは更新前に `source.before_dettato_upgrade.mid` を保存し、既存のテイクを維持します。
 
 ## 採譜プロファイルの自動選択
 

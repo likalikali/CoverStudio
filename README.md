@@ -39,6 +39,8 @@
 ```mermaid
 flowchart LR
     A["Input Audio / MIDI"] --> B["Tsumugi Transcription\nBS-RoFormer 6-Stem + Neural Semi-CRF\n(Optional: Vocal Fusion + Defrag)"]
+    A --> G["Dettato · Multi-track transcription"]
+    G --> C
     B --> C["SheetSage2-Refined\nMERT Beats, Downbeats & Melody"]
     C --> D["Piano Cover Generator\nNotaGen-style Global-Patch + Local-Decoder\n+ Arrangement Planner + pedal_guard"]
     D --> E["Post-Processing Guardrails\nTimeline Validation, Auto Tail-Trim,\nManual Trim / Head-Splice / Pedal Repair"]
@@ -82,6 +84,7 @@ Open **`http://127.0.0.1:8100`** in your browser once the server prints the star
 | --- | --- |
 | `start.bat` | Start CoverStudio on GPU with **`auto`** transcription profile (`vocals+defrag` → `vocals` → `stable`, based on installed components) |
 | `start.bat install` | Initialize local virtual environments, PyTorch CUDA 12.6, and FFmpeg Shared DLLs |
+| `start.bat install-dettato` | Install Dettato 2.0.1 and its four models, or verify an existing external setup |
 | `start.bat install-enhanced` | Install the pinned, isolated enhanced Tsumugi runtime (reuses local checkpoints offline) |
 | `start.bat check` | Run system diagnostics (GPU, CUDA 12.6 tensor check, FFmpeg Shared, FluidSynth, GM SoundFont, active profile) |
 | `start.bat --profile stable` | Force the baseline Tsumugi transcription pipeline |
@@ -91,6 +94,12 @@ Open **`http://127.0.0.1:8100`** in your browser once the server prints the star
 | `start.bat --batch 2` | Set and persist the transcription window batch size (`1`–`4`; default `1` for 6 GB VRAM safety) |
 
 ---
+
+## Dettato transcription
+
+After the base install, run `start.bat install-dettato` and restart CoverStudio. The installer pins [Dettato](https://github.com/kobimusic/dettato) and four model revisions, verifies the downloads and keeps them in the ignored `.dettato` directory. To reuse an existing installation, set `DETTATO_DIR` to the folder containing `.venv` and `weights`, or place that folder next to CoverStudio as `Dettato`. External installations are checked without modifying them.
+
+Select **Dettato** when adding audio or retranscribing a song. The browser remembers your selection. Uploading MIDI skips transcription. Dettato supplies the notes and drums. SheetSage guides beat mapping and estimates vocal roles. The shared MIDI model in the Tsumugi environment predicts chords and keys. If that environment is absent, the UI indicates missing harmony information. The next generation after restoring it upgrades the source. Legacy Dettato projects back up `source.mid` to `source.before_dettato_upgrade.mid` before upgrading. Existing takes are preserved.
 
 ## Enhanced Transcription Profiles
 

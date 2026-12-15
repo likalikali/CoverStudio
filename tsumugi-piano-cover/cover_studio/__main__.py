@@ -55,6 +55,7 @@ def main(argv=None) -> None:
     parser.add_argument("--tsumugi-dir", type=Path, default=None, help="tsumugi のリポジトリ (既定 .tsumugi/tsumugi)")
     parser.add_argument("--tsumugi-python", type=Path, default=None, help="tsumugi の環境の Python (既定 その .venv)")
     parser.add_argument("--ffmpeg-dir", type=Path, default=None, help="FFmpeg の共有ライブラリ版の bin (Windows)")
+    parser.add_argument("--dettato-device", choices=("auto", "cpu", "cuda"), default=None)
     parser.add_argument("--tsumugi-compile", action="store_true", help="採譜で torch.compile を使う")
     parser.add_argument("--tsumugi-device", default="auto", help="採譜のデバイス (auto / cuda / cpu)")
     parser.add_argument(
@@ -95,13 +96,18 @@ def main(argv=None) -> None:
         tsumugi.profile = args.tsumugi_profile
         print(f"tsumugi: {tsumugi.dir} ({tsumugi.python})")
     else:
-        print("tsumugi が見つかりません。採譜は使えません (採譜済みの MIDI を音源と一緒に入れれば生成はできます)")
+        print("Tsumugi unavailable. Dettato and MIDI import are independent.")
     print("モデル: " + (", ".join(m.label for m in models) or "なし"))
     print("楽譜化のモデル: " + (", ".join(m.label for m in score_models) or "なし"))
     if not args.no_web_download:
         ensure_web()  # 無ければ GitHub の Release からビルド済みのものを取ってくる (Node.js が要らない)
 
-    engine = Engine(models, args.device, tsumugi, args.sheetsage_model, args.frames_pca, score_models)
+    engine = Engine(
+        models, args.device, tsumugi, args.sheetsage_model, args.frames_pca, score_models,
+        dettato_device=args.dettato_device, ffmpeg_dir=args.ffmpeg_dir,
+    )
+    if engine.dettato_available:
+        print(f"Dettato: {engine.dettato_dir} ({engine.dettato_device})")
     app = create_app(args.root, engine)
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, [f"http://{args.host}:{args.port}/"]).start()

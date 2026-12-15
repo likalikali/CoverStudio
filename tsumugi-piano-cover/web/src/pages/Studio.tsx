@@ -1,10 +1,11 @@
 // 1 曲の作業画面: 左で設定して生成し、真ん中でテイクを聴き比べ、右で選んだテイクを見る
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, urls, type Config, type ContinueFrom, type CoverNote, type ProjectDetail, type Take } from "../api";
+import { api, urls, type Config, type ContinueFrom, type CoverNote, type ProjectDetail, type Transcriber, type Take } from "../api";
 import { CreatePanel, takeLabel, type Draft } from "../components/CreatePanel";
 import { Icon } from "../components/Icon";
 import { LiveTranscription } from "../components/LiveTranscription";
+import { rememberTranscriber, TranscriberOptions } from "../components/NewSong";
 import { PianoRoll } from "../components/PianoRoll";
 import { PlayerBar, usePlayerState } from "../components/PlayerBar";
 import { ScoreViewer } from "../components/ScoreViewer";
@@ -302,7 +303,8 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
   }, [player, pid]);
 
   const continueTake = continueFrom ? (takes.find((t) => t.id === continueFrom.take) ?? null) : null;
-  const disabledReason = !data?.source
+  const transcribing = data?.transcribe?.state === "running" || data?.transcribe?.state === "queued";
+  const disabledReason = !data?.source || transcribing
     ? t.waitForSource
     : !config.models.length
       ? t.noModels
@@ -364,7 +366,14 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
               <h1>{data.title}</h1>
               <div className="muted small">
                 {data.audio ?? t.noAudio} · {t.sourceMidi}:{" "}
-                {data.source ? (data.source.origin === "tsumugi" ? t.sourceByTsumugi : t.sourceUploaded) : t.sourceNotYet}
+                {data.source ? (data.source.origin === "dettato" ? t.sourceByDettato : data.source.origin === "tsumugi" ? t.sourceByTsumugi : t.sourceUploaded) : t.sourceNotYet}
+                {data.source?.origin === "dettato" && !transcribing && (
+                  <span> · {data.source.harmony_pending
+                    ? t.dettatoPending
+                    : data.source.chords === undefined
+                      ? t.dettatoUpgrade
+                      : t.dettatoStats(data.source.chords, data.source.keys ?? 0)}</span>
+                )}
               </div>
             </div>
             <div className="song-actions">
@@ -372,6 +381,27 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
                 <a className="btn small" href={urls.sourceMidi(pid)} download>
                   <Icon name="download" size={15} /> {t.sourceMidi}
                 </a>
+              )}
+              {data.audio && !transcribing && (config.tsumugi || config.dettato) && (
+                <select
+                  className="small"
+                  aria-label={t.transcriber}
+                  value=""
+                  disabled={data.busy}
+                  onChange={async (e) => {
+                    const backend = e.target.value as Transcriber;
+                    if (data.source && !window.confirm(t.replaceSource)) return;
+                    try {
+                      refresh(await api.transcribe(pid, backend));
+                      rememberTranscriber(backend);
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                >
+                  <option value="" disabled>{data.source ? t.retranscribe : t.transcribe}</option>
+                  <TranscriberOptions config={config} />
+                </select>
               )}
               <SourceUpload pid={pid} onDone={refresh} onError={setError} />
             </div>
@@ -383,8 +413,11 @@ export function Studio({ pid, config, navigate }: { pid: string; config: Config;
             </div>
           )}
 
-          {!data.source ? (
-            <TranscribePanel project={data} pid={pid} player={player} onChange={refresh} onError={setError} />
+          {data.source && data.transcribe?.state === "error" && (
+            <div className="alert">{t.transcribeFailed} · {data.transcribe.error}</div>
+          )}
+          {!data.source || transcribing ? (
+            <TranscribePanel project={data} pid={pid} player={player} onChange={refresh} />
           ) : (
             <div className={`roll-card ${rollOpen ? "" : "collapsed"}`}>
               <div className="roll-head">
@@ -675,16 +708,15 @@ function TranscribePanel({
   pid,
   player,
   onChange,
-  onError,
 }: {
   project: ProjectDetail;
   pid: string;
   player: Player;
   onChange: (d?: ProjectDetail) => void;
-  onError: (m: string) => void;
 }) {
   const t = useT();
   const tr = project.transcribe;
+  const dettato = tr?.backend === "dettato";
   const active = tr?.state === "queued" || tr?.state === "running";
   const logRef = useRef<HTMLPreElement>(null);
   useEffect(() => {
@@ -699,7 +731,7 @@ function TranscribePanel({
             {active
               ? tr?.state === "queued"
                 ? t.transcribeQueued
-                : t.transcribeRunning
+                : dettato ? t.dettatoRunning : t.transcribeRunning
               : tr?.state === "error"
                 ? t.transcribeFailed
                 : tr?.state === "cancelled"
@@ -708,7 +740,7 @@ function TranscribePanel({
           </b>
           <div className="muted small">
             {active
-              ? t.transcribeSteps
+              ? dettato ? t.dettatoSteps : t.transcribeSteps
               : (tr?.error ?? t.transcribeHint)}
           </div>
         </div>
@@ -717,25 +749,10 @@ function TranscribePanel({
           <button className="btn" onClick={async () => (await api.cancelJob(tr.job!), onChange())}>
             <Icon name="stop" size={14} /> {t.stop}
           </button>
-        ) : (
-          project.audio && (
-            <button
-              className="btn primary"
-              onClick={async () => {
-                try {
-                  onChange(await api.transcribe(pid));
-                } catch (e) {
-                  onError(e instanceof Error ? e.message : String(e));
-                }
-              }}
-            >
-              {t.transcribe}
-            </button>
-          )
-        )}
+        ) : null}
       </div>
       {tr?.message && active && !tr.message.startsWith("@@") && <div className="transcribe-msg mono small">{progressText(t, tr.message)}</div>}
-      {tr?.job && <LiveTranscription pid={pid} player={player} active={active} />}
+      {!dettato && tr?.job && <LiveTranscription pid={pid} player={player} active={active} />}
       {tr?.log && tr.log.length > 0 && (
         <details className="log-box" open={tr.state === "error"}>
           <summary className="muted small">{t.showLog}</summary>

@@ -32,6 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import dettato_runtime
 from .project import Project, file_identity, file_sha1, now
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -235,7 +236,7 @@ class TsumugiSetup:
     @classmethod
     def detect(cls, tsumugi_dir: Path | None, python: Path | None, ffmpeg_dir: Path | None) -> TsumugiSetup | None:
         d = (tsumugi_dir or REPO_ROOT / ".tsumugi" / "tsumugi").resolve()
-        if not (d / "instrument_agnostic_amt").is_dir():
+        if not (d / "instrument_agnostic_amt").is_dir() or (python is not None and not python.is_file()):
             return None
         if python is None:
             for candidate in (d / ".venv" / "Scripts" / "python.exe", d / ".venv" / "bin" / "python"):
@@ -259,11 +260,19 @@ class Engine:
         sheetsage_model: str | None = None,
         frames_pca: Path | None = None,
         score_models: list[ModelEntry] | None = None,
+        *,
+        dettato_device: str | None = None,
+        ffmpeg_dir: Path | None = None,
     ) -> None:
         self.models = models
         self.score_models = score_models or []
         self.device_name = device
         self.tsumugi = tsumugi
+        self.dettato_device = dettato_device or (
+            "cpu" if device == "cpu" or (tsumugi and tsumugi.device == "cpu") else "auto"
+        )
+        self.ffmpeg_dir = ffmpeg_dir or (tsumugi.ffmpeg_dir if tsumugi else None)
+        self.dettato_dir = dettato_runtime.locate(REPO_ROOT.parent)
         self.sheetsage_model = sheetsage_model  # None なら sheetsage2_refined の既定 (Hugging Face)
         # 原曲の音声の特徴を使うモデル (frame_dims) の、特徴を作る PCA (piano_cover.audio_frames fit の出力)
         self.frames_pca = frames_pca or REPO_ROOT / "data" / "audio_frames" / "original" / "pca.npz"
@@ -361,8 +370,10 @@ class Engine:
             annotation = self._sheetsage(project, progress, log)
         # COVERSTUDIO_SOURCE_CACHE_HASH_V1: copies can preserve mtime_ns while contents change.
         # A cache hit must depend on the actual MIDI/annotation bytes, not timestamps alone.
+        dettato = (project.data.get("source") or {}).get("origin") == "dettato"
         key = (
             file_identity(path),
+            dettato,
             self._model_id,
             file_identity(annotation) if annotation is not None else None,
         )
@@ -374,7 +385,9 @@ class Engine:
             if frames is not None:
                 with np.load(frames) as saved:
                     frame_data = saved["frames"].copy()
-            self._sources[key] = prepare_source(path, model.tokenizer, model.config, annotation, frame_data)
+            self._sources[key] = prepare_source(
+                path, model.tokenizer, model.config, annotation, frame_data, dettato=dettato
+            )
             while len(self._sources) > 8:
                 self._sources.popitem(last=False)
         self._sources.move_to_end(key)
@@ -667,6 +680,7 @@ class Engine:
             # loading and source analysis can each take minutes on a cold cache.
             for take_id in take_ids:
                 project.update_take(take_id, state="running", error=None)
+            self.upgrade_dettato(project, progress, should_stop, log)
             progress(0.0, "loading")  # 画面が言語に合わせて訳す (web/src/i18n.ts の progressText)
             first = project.take(take_ids[0])
             entry = self.entry(first["model"]["id"])
@@ -988,6 +1002,63 @@ class Engine:
         return len(measures)
 
     # ------------------------------------------------------------ 採譜
+    @property
+    def dettato_python(self) -> Path:
+        return dettato_runtime.interpreter(self.dettato_dir)
+
+    @property
+    def dettato_available(self) -> bool:
+        return dettato_runtime.ready(self.dettato_dir)
+
+    def _install_dettato(self, project, raw, progress, should_stop, log):
+        from .dettato_source import finish_source
+
+        if should_stop():
+            raise Cancelled()
+        annotation_path = self._sheetsage(project, progress, log)
+        annotation = json.loads(annotation_path.read_text(encoding="utf-8"))
+        runtime = self.tsumugi
+
+        def predict_harmony(midi: Path) -> Path:
+            if should_stop():
+                raise Cancelled()
+            result = midi.with_name("harmony.mid")
+            worker = WORKER.with_name("dettato_harmony_worker.py")
+            command = [str(runtime.python), "-X", "utf8", str(worker), str(midi), str(annotation_path),
+                       str(result), "cpu" if self.device_name == "cpu" else runtime.device]
+            self._run_transcriber(command, runtime.dir, os.environ.copy(), result, "和弦与调性分析",
+                                  progress, should_stop, log)
+            return result
+
+        with tempfile.TemporaryDirectory(prefix="cover_harmony_") as tmp:
+            output = Path(tmp) / "source.mid"
+            metadata = finish_source(raw, annotation, output, predict_harmony if runtime else None, log)
+            if metadata.pop("beat_mapped"):
+                metadata.update(beats="sheetsage", beats_audio_sha1=annotation["audio_sha1"],
+                                beats_map=BEATS_MAP, beats_annotation_sha1=file_sha1(annotation_path))
+            if should_stop():
+                raise Cancelled()
+            if raw == project.source_path:
+                import shutil
+
+                backup = project.dir / "source.before_dettato_upgrade.mid"
+                if not backup.exists():
+                    shutil.copy2(raw, backup)
+            project.set_source(output, "dettato", metadata=metadata)
+
+    def upgrade_dettato(self, project, progress, should_stop, log):
+        """Upgrade legacy projects once, before loading the cover model."""
+        source = project.data.get("source") or {}
+        if source.get("origin") != "dettato" or not project.has_source:
+            return
+        from .dettato_source import FORMAT_VERSION
+
+        if source.get("dettato_version", 0) >= FORMAT_VERSION and not (self.tsumugi and source.get("harmony_pending")):
+            return
+        log("正在补全 Dettato 原曲的乐器、人声、和弦与调性")
+        self.unload()
+        self._install_dettato(project, project.source_path, progress, should_stop, log)
+
     def transcribe(
         self,
         project: Project,
@@ -995,14 +1066,35 @@ class Engine:
         should_stop: Callable[[], bool],
         log: Callable[[str], None],
         live: Callable[[str, dict], None] | None = None,
+        backend: str = "tsumugi",
     ) -> None:
         """live(種類, 中身) には worker が流す途中経過 (確定したノートなど。tsumugi_worker.emit) を渡す"""
-        if self.tsumugi is None:
-            raise RuntimeError("tsumugi が見つかりません (--tsumugi-dir で場所を指定してください)")
         audio = project.audio_path
         if audio is None:
             raise RuntimeError("音源のないプロジェクトは採譜できません")
-        # tsumugi は VRAM を多く使うので、カバーモデルを手放してから走らせる
+        if backend == "dettato":
+            if not self.dettato_available:
+                raise RuntimeError(f"Dettato 环境或权重缺失：{self.dettato_dir}")
+            self.unload()
+            with tempfile.TemporaryDirectory(prefix="cover_dettato_") as tmp:
+                command = [str(self.dettato_python), "-X", "utf8", "-m", "dettato", str(audio), "-o", tmp]
+                env = {**os.environ, "DETTATO_WEIGHTS": str(self.dettato_dir / "weights")}
+                env.pop("PYTHONPATH", None)
+                if self.ffmpeg_dir:
+                    env["PATH"] = str(self.ffmpeg_dir) + os.pathsep + env.get("PATH", "")
+                if self.dettato_device != "auto":
+                    command.extend(["--device", self.dettato_device])
+                out = Path(tmp) / (audio.stem + ".mid")
+                self._run_transcriber(command, self.dettato_dir, env, out, "Dettato", progress, should_stop, log)
+                from symusic import Score
+
+                if not any(len(track.notes) for track in Score(str(out)).tracks):
+                    raise RuntimeError("Dettato 未识别到音符，请检查音源或更换转录方式")
+                self._install_dettato(project, out, progress, should_stop, log)
+            return
+
+        if backend != "tsumugi" or self.tsumugi is None:
+            raise RuntimeError("tsumugi が見つかりません (--tsumugi-dir で場所を指定してください)")
         self.unload()
         out = project.dir / "source.tsumugi.mid"
         command = [
@@ -1026,9 +1118,22 @@ class Engine:
             command.append("--compile")
         command += ["--device", self.tsumugi.device]
         command += ["--profile", self.tsumugi.profile]
-        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+        self._run_transcriber(command, self.tsumugi.dir, os.environ.copy(), out, "Tsumugi",
+                              progress, should_stop, log, live)
+        project.set_source(out, "tsumugi")
+        project.update(source={**project.data["source"], "transcription_profile": self.tsumugi.profile})
+        self._source_beats(project, progress, log)
+        out.unlink()
+
+    @staticmethod
+    def _run_transcriber(
+        command: list[str], cwd: Path, env: dict[str, str], out: Path, name: str,
+        progress: Callable[[float | None, str], None], should_stop: Callable[[], bool],
+        log: Callable[[str], None], live: Callable[[str, dict], None] | None = None,
+    ) -> None:
+        env.update(PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
         env.pop("VIRTUAL_ENV", None)
-        progress(None, "starting")
+        progress(None, "starting" if name == "Tsumugi" else name)
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
@@ -1037,7 +1142,7 @@ class Engine:
             encoding="utf-8",
             errors="replace",
             env=env,
-            cwd=str(self.tsumugi.dir),
+            cwd=str(cwd),
         )
         stopped = threading.Event()
 
@@ -1071,11 +1176,7 @@ class Engine:
             raise Cancelled()
         if code != 0 or not out.is_file():
             detail = "\n".join(error_tail)[-3000:]
-            raise RuntimeError(f"Tsumugi 转录失败（退出码 {code}）：\n{detail or '子进程没有输出错误详情'}")
-        project.set_source(out, "tsumugi")
-        project.update(source={**project.data["source"], "transcription_profile": self.tsumugi.profile})
-        self._source_beats(project, progress, log)
-        out.unlink()
+            raise RuntimeError(f"{name} 转录失败（退出码 {code}）：\n{detail or '子进程没有输出错误详情'}")
 
     def describe(self) -> dict:
         return {
@@ -1084,4 +1185,5 @@ class Engine:
             "loaded": self._model_id,
             "device": str(self.device),
             "tsumugi": self.tsumugi is not None,
+            "dettato": self.dettato_available,
         }

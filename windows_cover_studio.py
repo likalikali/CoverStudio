@@ -4,6 +4,7 @@
 Usage:
   start.bat                                         (auto best profile on GPU)
   start.bat install                                 (install environment + FFmpeg Shared)
+  start.bat install-dettato                         (optional isolated Dettato backend)
   start.bat install-enhanced                        (install isolated enhanced transcription runtime)
   start.bat check                                   (diagnose GPU / CUDA / FFmpeg / SoundFont)
   start.bat --profile stable|vocals|vocals+defrag   (override transcription profile)
@@ -443,7 +444,7 @@ def resolve_profile(requested: str = "auto") -> tuple[str, Path, Path, dict[str,
 
 def start(mode: str = "gpu", profile: str = "auto", batch: int | None = None) -> None:
     check_system()
-    if not COVER_PY.is_file() or not TSUMUGI_PY.is_file():
+    if not COVER_PY.is_file():
         raise RuntimeError("尚未安装环境：请先运行 start.bat install")
     effective_profile, runtime_dir, runtime_python, extra_env = resolve_profile(profile)
     if is_port_open(PORT):
@@ -457,8 +458,12 @@ def start(mode: str = "gpu", profile: str = "auto", batch: int | None = None) ->
         raise RuntimeError("未检测到 NVIDIA GPU。请先修复驱动，或自行使用官方 --device cpu 模式。")
     if not check_pytorch(COVER_PY, "Cover Studio"):
         raise RuntimeError("Cover Studio 的 cu126 GPU PyTorch 未通过自测，请运行 start.bat check 排查。")
-    if mode == "gpu" and not check_pytorch(runtime_python, "tsumugi"):
-        raise RuntimeError("tsumugi 的 GPU PyTorch 未就绪。可尝试运行: start.bat --mode transcribe-cpu")
+    tsumugi_device = "cpu" if mode == "transcribe-cpu" else "cuda"
+    if not runtime_python.is_file():
+        say("⚠ Tsumugi 环境缺失，可使用 Dettato 或上传 MIDI。共享和弦模型暂不可用。")
+    elif mode == "gpu" and not check_pytorch(runtime_python, "tsumugi"):
+        say("⚠ Tsumugi GPU 不可用，Tsumugi 和共享和弦模型改用 CPU。")
+        tsumugi_device = "cpu"
     ffmpeg = ffmpeg_shared_bin()
     if not ffmpeg:
         say("⚠ 未发现完整 FFmpeg Shared DLL，可运行 start.bat install 自动配置；MIDI 模式仍可试用。")
@@ -469,7 +474,8 @@ def start(mode: str = "gpu", profile: str = "auto", batch: int | None = None) ->
            "--tsumugi-dir", str(runtime_dir), "--tsumugi-python", str(runtime_python),
            "--tsumugi-profile", effective_profile,
            "--pretrained-dir", "", "--checkpoints-dir", "",
-           "--device", "cuda", "--tsumugi-device", ("cuda" if mode == "gpu" else "cpu")]
+           "--device", "cuda", "--tsumugi-device", tsumugi_device,
+           "--dettato-device", ("auto" if mode == "gpu" else "cpu")]
     if ffmpeg:
         cmd.extend(["--ffmpeg-dir", str(ffmpeg)])
     env = os.environ.copy()
@@ -481,8 +487,9 @@ def start(mode: str = "gpu", profile: str = "auto", batch: int | None = None) ->
     # Disable GPU compilation (default upstream) to favor stable 6GB inference.
     log_path = LOGS / "cover_studio.log"
     say(f"\n▶ 启动地址：http://127.0.0.1:{PORT}")
-    say(f"▶ 转录设备：{'GPU (batch=' + str(batch) + ')' if mode == 'gpu' else 'CPU（翻弹仍使用 GPU）'}")
-    say(f"▶ 转录模式：{effective_profile}" + ("（自动选择）" if profile == "auto" else ""))
+    say(f"▶ Dettato 设备：{'自动选择' if mode == 'gpu' else 'CPU'}")
+    if runtime_python.is_file():
+        say(f"▶ Tsumugi 模式：{effective_profile} ({tsumugi_device}, batch={batch})")
     say(f"▶ 项目目录：{DATA}")
     if effective_profile == "vocals+defrag":
         say(f"▶ 持续音合并音色库：{extra_env['TSUMUGI_SOUNDFONT_PATH']}")
@@ -522,6 +529,10 @@ def check() -> None:
     nvidia_report()
     check_pytorch(COVER_PY, "Cover Studio")
     check_pytorch(TSUMUGI_PY, "tsumugi")
+    sys.path.insert(0, str(COVER))
+    from cover_studio.dettato_runtime import locate, ready
+    dettato = locate(BASE)
+    say(f"Dettato: {dettato}" if ready(dettato) else "Dettato 未就绪（可选：start.bat install-dettato）")
     ffmpeg = ffmpeg_shared_bin()
     say(f"FFmpeg Shared DLL: {ffmpeg or '未找到（请运行 start.bat install）'}")
     effective_profile, runtime_dir, _runtime_py, extra_env = resolve_profile("auto")
@@ -539,6 +550,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="action")
     sub.add_parser("install", help="clone and install CoverStudio + CUDA 12.6 + FFmpeg Shared")
     sub.add_parser("check", help="diagnose NVIDIA / CUDA / FFmpeg / transcription profile")
+    sub.add_parser("install-dettato", help="install or verify Dettato and its four local models")
     sub.add_parser("install-enhanced", help="install isolated enhanced vocal transcription runtime")
     p = sub.add_parser("start", help="start CoverStudio locally (default action)")
     p.add_argument("--mode", choices=("gpu", "transcribe-cpu"), default="gpu")
@@ -555,6 +567,12 @@ def main() -> None:
                 profile=getattr(args, "profile", "auto"),
                 batch=getattr(args, "batch", None),
             )
+        elif action == "install-dettato":
+            check_system()
+            sys.path.insert(0, str(COVER))
+            from cover_studio.dettato_runtime import install as install_dettato
+            install_dettato(BASE, get_uv)
+            say("✓ Dettato 模型加载成功。重启后可在转录方式中选择 Dettato。")
         elif action == "install-enhanced":
             from enhanced_transcription import install_enhanced
             install_enhanced()

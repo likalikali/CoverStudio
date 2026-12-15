@@ -21,7 +21,7 @@ import uuid
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -38,7 +38,8 @@ from .web import STATIC_DIR
 log = logging.getLogger(__name__)
 
 # API を変えたら上げる。画面 (web/src/api.ts の API_VERSION) と違えば、画面がサーバの起動し直しを促す
-API_VERSION = 9
+API_VERSION = 12
+Transcriber = Literal["tsumugi", "dettato"]
 AUDIO_EXTS = (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac")
 MIDI_EXTS = (".mid", ".midi")
 # 画面の設定の既定値 (CoverParams の既定値のうち、Cover Studio だけで変えるもの)。拍のトークンのモデル (b4 / 5a) を
@@ -157,14 +158,15 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
 
         p = open_project(job.project)
         if job.kind == "transcribe":
-            p.update(transcribe={"state": "running", "error": None})
+            backend = p.data["transcribe"].get("backend", "tsumugi")
+            p.update(transcribe={"backend": backend, "state": "running", "error": None})
             live = job._live = LiveTranscription()
 
             def log(line: str) -> None:
                 job.add_log(line)
                 live.on_log(line)
 
-            engine.transcribe(p, progress, job._stop.is_set, log, live.on_live)
+            engine.transcribe(p, progress, job._stop.is_set, log, live.on_live, backend=backend)
         elif job.kind == "score":
             take_id = job.takes[0]
             p.update_take(take_id, score={**p.take(take_id)["score"], "state": "running", "error": None})
@@ -200,7 +202,7 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             return  # プロジェクトごと消された
         if job.kind == "transcribe":
             state = {"done": "done", "cancelled": "cancelled"}.get(job.state, "error")
-            p.update(transcribe={"state": state, "error": job.error})
+            p.update(transcribe={**p.data["transcribe"], "state": state, "error": job.error})
             return
         if job.kind == "score":
             try:
@@ -299,10 +301,14 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
             shutil.copyfileobj(upload.file, f)
         return path
 
-    def submit_transcribe(p: Project) -> Job:
-        if engine.tsumugi is None:
+    def check_transcriber(backend: Transcriber) -> None:
+        if backend == "dettato" and not engine.dettato_available:
+            raise HTTPException(400, f"请检查 Dettato 的 .venv 和 weights：{engine.dettato_dir}")
+        if backend == "tsumugi" and engine.tsumugi is None:
             raise HTTPException(400, "tsumugi が見つからないので採譜できません (MIDI を一緒に入れてください)")
-        p.update(transcribe={"state": "queued", "error": None})
+
+    def submit_transcribe(p: Project, backend: Transcriber) -> Job:
+        p.update(transcribe={"backend": backend, "state": "queued", "error": None})
         return runner.submit("transcribe", p.id)
 
     # ------------------------------------------------------------ 設定
@@ -360,10 +366,13 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
         audio: Annotated[UploadFile | None, File()] = None,
         midi: Annotated[UploadFile | None, File()] = None,
         title: Annotated[str, Form()] = "",
+        backend: Annotated[Transcriber, Form()] = "tsumugi",
     ):
-        """音源 (と、あれば採譜済みの MIDI) からプロジェクトを作る。MIDI がなければ tsumugi の採譜を始める"""
+        """音源 (と、あれば採譜済みの MIDI) からプロジェクトを作る。MIDI がなければ選択した方式で採譜を始める"""
         if audio is None and midi is None:
             raise HTTPException(400, "音源か MIDI のどちらかが要ります")
+        if midi is None:
+            check_transcriber(backend)
         audio_path = save_upload(audio, AUDIO_EXTS) if audio is not None else None
         midi_path = save_upload(midi, MIDI_EXTS) if midi is not None else None
         try:
@@ -374,7 +383,7 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
                 if path is not None:
                     shutil.rmtree(path.parent, ignore_errors=True)
         if midi_path is None:
-            submit_transcribe(p)
+            submit_transcribe(p, backend)
         return detail(p)
 
     @app.get("/api/projects/{pid}")
@@ -399,12 +408,13 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
 
     # ------------------------------------------------------------ 原曲
     @app.post("/api/projects/{pid}/transcribe")
-    def transcribe(pid: str):
+    def transcribe(pid: str, backend: Transcriber = "tsumugi"):
         with runner.project_lock(pid):
             p = open_project(pid)
             if project_busy(pid):
                 raise HTTPException(409, "この曲の処理中は採譜を始められません。処理が終わってから再試行してください")
-            submit_transcribe(p)
+            check_transcriber(backend)
+            submit_transcribe(p, backend)
             return detail(p)
 
     @app.get("/api/projects/{pid}/transcribe/live")
@@ -428,6 +438,7 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
                         "採譜・生成・楽譜化・好みの学習など、処理中は原曲 MIDI を差し替えられません。処理が終わってから再試行してください",
                     )
                 p.set_source(path, "upload")
+                p.update(transcribe=None)
         finally:
             shutil.rmtree(path.parent, ignore_errors=True)
         return detail(p)
@@ -453,7 +464,7 @@ def create_app(root: str | Path, engine: Engine) -> FastAPI:
         p = open_project(pid)
         if not p.has_source:
             raise HTTPException(404, "原曲の MIDI はまだありません")
-        return source_view(p.source_path)
+        return source_view(p.source_path, dettato=(p.data.get("source") or {}).get("origin") == "dettato")
 
     @app.get("/api/projects/{pid}/source/render.wav")
     def render_source_wav(pid: str):

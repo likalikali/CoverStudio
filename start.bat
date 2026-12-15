@@ -8,6 +8,8 @@ if "%~1"=="" (
     py -3.12 "%~dp0windows_cover_studio.py" start
 ) else if /i "%~1"=="install" (
     py -3.12 "%~dp0windows_cover_studio.py" %*
+) else if /i "%~1"=="install-dettato" (
+    py -3.12 "%~dp0windows_cover_studio.py" %*
 ) else if /i "%~1"=="install-enhanced" (
     py -3.12 "%~dp0windows_cover_studio.py" %*
 ) else if /i "%~1"=="check" (

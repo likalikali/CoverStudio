@@ -115,12 +115,14 @@ def prepare_source(
     cover_config: CoverConfig,
     sheetsage: str | Path | None = None,
     frames: str | Path | np.ndarray | None = None,
+    *,
+    dettato: bool = False,
 ) -> PreparedSource:
     """sheetsage は原曲の音声の SheetSage2-Refined の注釈 (piano_ar.sheetsage の JSON)。SheetSage で学習したモデル
     (cover_config.sheetsage_beats / sheetsage_melody) では要る。省略すると data/sheetsage/original/<原曲>.json を探す。
     frames は原曲の音声の特徴 (piano_cover.audio_frames の .npy か配列)。特徴で学習したモデル (cover_config.frame_dims)
     では要る。省略すると data/audio_frames/original/<原曲>.npy を探す"""
-    rows, end_frame = load_source(path, tokenizer.config.frame_rate)
+    rows, end_frame = load_source(path, tokenizer.config.frame_rate, dettato=dettato)
     beat_tokens = isinstance(tokenizer, BeatTokenizer)
     if cover_config.sheetsage_beats or cover_config.sheetsage_melody or beat_tokens:
         annotation_path = Path(sheetsage) if sheetsage else SHEETSAGE_DIR / f"{Path(path).stem}.json"

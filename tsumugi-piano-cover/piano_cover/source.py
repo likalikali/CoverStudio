@@ -46,17 +46,21 @@ INSTRUMENT_ID = {name: i for i, name in enumerate(INSTRUMENTS)}
 _GM_CLASSES = json.loads(Path(__file__).with_name("gm_classes.json").read_text(encoding="utf-8"))
 
 
-def source_instrument_id(name: str, program: int, is_drum: bool) -> int:
+def source_instrument_id(name: str, program: int, is_drum: bool, *, dettato: bool = False) -> int:
     """Keep vocal roles and legacy labels; recognize upstream GM patch names."""
     if is_drum:
         return INSTRUMENT_ID["drums"]
     name = name.strip()
     if name in INSTRUMENT_ID:
         return INSTRUMENT_ID[name]
-    # Only known GM names get the program fallback. Arbitrary/merged tracks
+    # Dettato writes short labels and a reliable GM program. Its voice track
+    # merges vocal parts, so treat it as a melody cue, not GM 52 (Choir Aahs).
+    if dettato and name == "voice" and program == 52:
+        return INSTRUMENT_ID["melody"]
+    # For other sources only known GM names get the program fallback. Arbitrary/merged tracks
     # retain their existing 'other' semantics.
     gm = _GM_CLASSES.get(str(program))
-    if gm and name == gm["name"]:
+    if gm and (dettato or name == gm["name"]):
         return INSTRUMENT_ID.get(gm["class"], INSTRUMENT_ID["other"])
     return INSTRUMENT_ID["other"]
 DRUM_ID = INSTRUMENT_ID["drums"]
@@ -142,7 +146,7 @@ def _beat_rows(score, frame_rate: int) -> list[list[int]]:
     return [[int(f), TYPE_BEAT, int(d), 0, 0, 0] for f, d in zip(frames, flags)]
 
 
-def load_source(path: str | Path, frame_rate: int) -> tuple[np.ndarray, int]:
+def load_source(path: str | Path, frame_rate: int, *, dettato: bool = False) -> tuple[np.ndarray, int]:
     """tsumugi の MIDI を行の配列にして、曲の終端フレームと一緒に返す"""
     from symusic import Score
 
@@ -152,7 +156,7 @@ def load_source(path: str | Path, frame_rate: int) -> tuple[np.ndarray, int]:
     end = 0.0
     for track in score.tracks:
         name = track.name.strip()
-        instrument = source_instrument_id(name, int(track.program), track.is_drum)
+        instrument = source_instrument_id(name, int(track.program), track.is_drum, dettato=dettato)
         for n in track.notes:
             onset = int(round(n.time * frame_rate))
             duration = max(1, int(round(n.duration * frame_rate)))

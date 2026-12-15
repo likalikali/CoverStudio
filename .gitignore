@@ -4,6 +4,7 @@ venv/
 ENV/
 .transkun/
 .tsumugi/
+/.dettato/
 
 # IDE & WorkBuddy
 .vscode/

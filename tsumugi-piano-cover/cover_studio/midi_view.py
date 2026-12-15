@@ -52,10 +52,10 @@ def _chord_name(text: str) -> str | None:
     return root + quality + (f"/{bass}" if bass else "")
 
 
-def source_view(path: Path) -> dict:
+def source_view(path: Path, *, dettato: bool = False) -> dict:
     from symusic import Score
 
-    rows, end_frame = load_source(path, FRAME_RATE)
+    rows, end_frame = load_source(path, FRAME_RATE, dettato=dettato)
     notes = rows[(rows[:, ROW_TYPE] == TYPE_NOTE) & (rows[:, ROW_D] != DRUM_ID)]
     groups = np.array([_GROUP_OF.get(int(i), len(GROUP_NAMES) - 1) for i in notes[:, ROW_D]], dtype=np.int64)
     beats = rows[rows[:, ROW_TYPE] == TYPE_BEAT]

@@ -1,16 +1,46 @@
-// 新しい曲の追加 (音源だけなら tsumugi で採譜、MIDI も一緒なら採譜を飛ばす)。曲の一覧と、上の帯から開くダイアログで使う
+// 新しい曲の追加 (音源だけなら 採譜、MIDI も一緒なら採譜を飛ばす)。曲の一覧と、上の帯から開くダイアログで使う
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { api, type Config, type ProjectSummary } from "../api";
+import { api, type Config, type ProjectSummary, type Transcriber } from "../api";
 import { useT } from "../i18n";
 import { Icon } from "./Icon";
 
 const AUDIO = /\.(mp3|wav|flac|m4a|ogg|opus|aac)$/i;
 const MIDI = /\.(mid|midi)$/i;
 
+const TRANSCRIBER_KEY = "cover-studio:transcriber";
+
+function preferredTranscriber(config: Config): Transcriber {
+  try {
+    if (config.dettato && localStorage.getItem(TRANSCRIBER_KEY) === "dettato") return "dettato";
+  } catch {
+    // Private browsing may disable storage.
+  }
+  return config.tsumugi ? "tsumugi" : "dettato";
+}
+
+export function rememberTranscriber(backend: Transcriber) {
+  try {
+    localStorage.setItem(TRANSCRIBER_KEY, backend);
+  } catch {
+    // Selection still works for this job.
+  }
+}
+
+export function TranscriberOptions({ config }: { config: Config }) {
+  const t = useT();
+  return (
+    <>
+      <option value="tsumugi" disabled={!config.tsumugi}>Tsumugi</option>
+      <option value="dettato" disabled={!config.dettato} title={!config.dettato ? t.dettatoInstall : undefined}>Dettato</option>
+    </>
+  );
+}
+
 export function NewSongForm({ config, onCreated }: { config: Config; onCreated: (pid: string) => void }) {
   const qc = useQueryClient();
   const t = useT();
+  const [backend, setBackend] = useState<Transcriber>(() => preferredTranscriber(config));
   const [audio, setAudio] = useState<File | null>(null);
   const [midi, setMidi] = useState<File | null>(null);
   const [title, setTitle] = useState("");
@@ -39,8 +69,10 @@ export function NewSongForm({ config, onCreated }: { config: Config; onCreated: 
       const form = new FormData();
       if (audio) form.append("audio", audio);
       if (midi) form.append("midi", midi);
+      if (!midi) form.append("backend", backend);
       form.append("title", title);
       const detail = await api.createProject(form);
+      if (!midi) rememberTranscriber(backend);
       await qc.invalidateQueries({ queryKey: ["projects"] });
       onCreated(detail.id);
     } catch (e) {
@@ -73,7 +105,7 @@ export function NewSongForm({ config, onCreated }: { config: Config; onCreated: 
             <b>{t.newSong}</b>
             <div className="muted small">
               {t.dropHelp}
-              {!config.tsumugi && t.noTsumugi}
+              {!config.tsumugi && !config.dettato && t.noTsumugi}
             </div>
           </div>
           <input
@@ -116,7 +148,15 @@ export function NewSongForm({ config, onCreated }: { config: Config; onCreated: 
               onChange={(e) => setTitle(e.target.value)}
               placeholder={t.songTitle}
             />
-            <button className="btn primary" disabled={busy} onClick={create}>
+            {!midi && (
+              <label className="small">
+                {t.transcriber}{" "}
+                <select value={backend} disabled={busy} onChange={(e) => setBackend(e.target.value as Transcriber)}>
+                  <TranscriberOptions config={config} />
+                </select>
+              </label>
+            )}
+            <button className="btn primary" disabled={busy || (!midi && !config[backend])} onClick={create}>
               {busy ? t.uploading : midi ? t.create : t.createAndTranscribe}
             </button>
           </div>
